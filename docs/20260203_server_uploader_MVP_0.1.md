@@ -58,13 +58,15 @@ server_uploader/
   "version": 1,
   "defaultProfile": "produccio",
   "remoteDirDefault": "/srv/www/uploads",
+  "remoteRoots": ["/srv/www", "/srv/media"],  // opcional fallback per tots els perfils
   "profiles": {
     "produccio": {
       "type": "ssh",
       "host": "example.com",
       "port": 22,
       "user": "deploy",
-      "identityFile": "~/.ssh/id_ed25519"
+      "identityFile": "~/.ssh/id_ed25519",
+      "remoteRoots": ["/srv/www", "/srv/media"]  // opcional, prioritza sobre remoteRoots global
     }
   }
 }
