@@ -3,17 +3,16 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Server Uploader</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=League+Spartan:wght@400;500;600;700;800&display=swap"
-      rel="stylesheet"
-    />
+    <title>Server Uploader 1.0.1</title>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
     <main class="app-shell">
+      <section class="panel" style="padding:16px">
+        <button id="btnImportConfig" type="button">Importa configuració de servidors</button>
+        <span id="configStatus" role="status">Selecciona el config.json del teu projecte si encara no tens perfils.</span>
+      </section>
       <section class="hero panel panel-hero">
         <div class="hero-topbar">
           <div class="hero-topbar-left">
@@ -149,10 +148,6 @@
               <button id="btnCancelUpload" type="button" data-i18n="actions.cancel">Cancella upload</button>
             </div>
 
-            <label class="checkline">
-              <input type="checkbox" id="chkDeleteOnCancel" />
-              <span data-i18n="actions.deleteOnCancel">Esborra remot si es cancella</span>
-            </label>
           </section>
 
           <section class="panel panel-warm uploads-panel">
@@ -202,6 +197,6 @@
       </section>
     </main>
 
-    <script src="./renderer.js"></script>
+
   </body>
 </html>

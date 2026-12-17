@@ -15,13 +15,15 @@ It is designed as a practical local utility for people who want a simple UI for 
 - Upload queue with progress cards
 - Connection test
 - Session logs with local history
-- Optional remote cleanup after cancel
+- Safe cancellation that preserves remote content
 
 ## Requirements
 
 - Node.js 18+
 - `ssh` installed on the local machine
 - `rsync` installed on the local machine
+- The server's host key already in `known_hosts` (connect once with `ssh` from a terminal); unknown hosts are rejected
+- macOS for uploads: the app uses the system `/usr/bin/ssh` and `/usr/bin/rsync`, so Windows is not supported in 1.0.1
 - Local config file at `~/.config/server_uploader/config.json`
 
 ## Install
@@ -78,6 +80,8 @@ The app reads configuration from:
   }
 }
 ```
+
+You can also import an existing `config.json` with the button at the top of the app. Any previous config is backed up first.
 
 ## Config fields
 

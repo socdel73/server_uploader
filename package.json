@@ -1,13 +1,14 @@
 {
   "name": "server-uploader",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Electron desktop app for uploading files and folders to remote servers over SSH and rsync.",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "build:mac": "electron-builder --mac dmg",
     "build:win": "electron-builder --win nsis",
-    "build": "electron-builder --mac dmg --win nsis"
+    "build": "electron-builder --mac dmg --win nsis",
+    "test": "node --test tests/*.test.js"
   },
   "keywords": [
     "electron",
@@ -38,7 +39,8 @@
       "!server_uploader.txt",
       "!docs{,/**}",
       "!dist{,/**}",
-      "!release{,/**}"
+      "!release{,/**}",
+      "transport.js"
     ],
     "asar": true,
     "mac": {
@@ -49,7 +51,7 @@
       ]
     },
     "dmg": {
-      "artifactName": "${productName}-${version}-mac.${ext}"
+      "artifactName": "${productName}-${version}-mac-${arch}.${ext}"
     },
     "win": {
       "icon": "icon.png",

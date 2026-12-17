@@ -1,7 +1,6 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
 
 const { ipcRenderer } = require('electron');
 
@@ -829,6 +828,7 @@ function getActiveProfile() {
 function initProfiles(cfg) {
   profileSelect.innerHTML = '';
 
+  if (!cfg.profiles || typeof cfg.profiles !== 'object' || Array.isArray(cfg.profiles)) throw new Error('Configuració sense perfils vàlids.');
   Object.keys(cfg.profiles).forEach((name) => {
     const opt = document.createElement('option');
     opt.value = name;
@@ -836,7 +836,8 @@ function initProfiles(cfg) {
     profileSelect.appendChild(opt);
   });
 
-  const defaultName = cfg.defaultProfile;
+  if (!cfg.profiles || !Object.keys(cfg.profiles).length) throw new Error('No hi ha perfils configurats.');
+  const defaultName = cfg.profiles[cfg.defaultProfile] ? cfg.defaultProfile : Object.keys(cfg.profiles)[0];
   profileSelect.value = defaultName;
 
   activeProfileName = defaultName;
@@ -865,279 +866,9 @@ function initProfiles(cfg) {
   syncRemoteRootsSelect(roots);
 }
 
-function testSSH(profile) {
-  return new Promise((resolve, reject) => {
-    const host = profile.host;
-    const port = String(profile.port ?? 22);
-    const user = profile.user;
-    const key = expandHome(profile.identityFile);
-
-    const args = [
-      '-i', key,
-      '-p', port,
-      `${user}@${host}`,
-      'echo CONNECT_OK && whoami && hostname'
-    ];
-
-    const proc = spawn('ssh', args);
-
-    let stdout = '';
-    let stderr = '';
-
-    proc.stdout.on('data', (d) => (stdout += d.toString()));
-    proc.stderr.on('data', (d) => (stderr += d.toString()));
-
-    proc.on('close', (code) => {
-      if (code === 0) resolve(stdout.trim());
-      else reject(new Error(`ssh exit ${code}\n${stderr.trim()}`));
-    });
-  });
-}
-
-// Ensure remoteDir exists and is a directory, or create it. If not a dir, reject.
-function ensureRemoteDir(profile, remoteDir) {
-  return new Promise((resolve, reject) => {
-    const host = profile.host;
-    const port = String(profile.port ?? 22);
-    const user = profile.user;
-    const key = expandHome(profile.identityFile);
-
-    // Resolve symlinks (important: rsync can fail if the dest path is a symlink).
-    // Return the resolved path so callers can use it.
-    const cmd = `REAL=\"${remoteDir}\"; `
-      + `R2=$(readlink -f \"${remoteDir}\" 2>/dev/null); `
-      + `if [ -n \"$R2\" ]; then REAL=\"$R2\"; fi; `
-      + `if [ -d \"$REAL\" ]; then echo \"$REAL\"; exit 0; fi; `
-      + `if [ -e \"$REAL\" ]; then echo \"NOT_A_DIR:$REAL\"; exit 2; fi; `
-      + `mkdir -p \"$REAL\" && echo \"$REAL\"`;
-
-    const args = ['-i', key, '-p', port, `${user}@${host}`, cmd];
-    const proc = spawn('ssh', args);
-    let stdout = '';
-    let stderr = '';
-    proc.stdout.on('data', (d) => (stdout += d.toString()));
-    proc.stderr.on('data', (d) => (stderr += d.toString()));
-    proc.on('close', (code) => {
-      const out = stdout.trim();
-      if (code === 0) return resolve(out || remoteDir);
-      if (code === 2 || out.startsWith('NOT_A_DIR:')) {
-        const p = out.replace(/^NOT_A_DIR:/, '') || remoteDir;
-        return reject(new Error(`Remote path exists but is not a directory: ${p}`));
-      }
-      return reject(new Error(`ssh ensureRemoteDir exit ${code}\n${stderr.trim()}`));
-    });
-  });
-}
-
-function uploadFile(profile, localFile, remoteDir, uploadId, onProgress) {
-  return new Promise((resolve, reject) => {
-    const host = profile.host;
-    const port = String(profile.port ?? 22);
-    const user = profile.user;
-    const key = expandHome(profile.identityFile);
-
-    const args = [
-      '-a',
-      '--human-readable',
-      '--info=progress2',
-      '--exclude=.DS_Store',
-      '--exclude=._*',
-      '-e',
-      `ssh -i ${key} -p ${port}`,
-      localFile,
-      `${user}@${host}:${remoteDir}/`
-    ];
-
-    const proc = spawn('rsync', args);
-    const remoteTarget = `${remoteDir.replace(/\/+$/, '')}/${path.basename(localFile)}`;
-    activeUploads.set(uploadId, { proc, remoteTarget, profile });
-
-    let stdoutBuf = '';
-    let stderr = '';
-
-    proc.stdout.on('data', (d) => {
-      // rsync updates progress on the same line using carriage returns (\r).
-      // Normalize \r to \n so we can parse progress incrementally.
-      stdoutBuf += d.toString().replace(/\r/g, '\n');
-      const lines = stdoutBuf.split(/\n/);
-      stdoutBuf = lines.pop() || '';
-
-      for (const raw of lines) {
-        const line = raw.trim();
-        if (!line) continue;
-
-        // Parse rsync progress lines and update UI live WITHOUT spamming the log.
-        const pm = line.match(/^([\d.,]+[KMGTP]?B?)\s+(\d+)%\s+(\S+\/s)\s+(\d+:\d+(?::\d+)?)/);
-        if (pm && typeof onProgress === 'function') {
-          const transferredToken = pm[1];
-          const percent = Number(pm[2]);
-          const speed = pm[3];
-          const eta = pm[4];
-
-          const transferredBytes = humanToBytes(transferredToken);
-          onProgress({ transferredBytes, percent, speed, eta });
-          continue; // don't append progress lines to the log
-        }
-
-        // Keep only non-progress lines (rare) for context/debug
-        log(line);
-      }
-    });
-
-    proc.stderr.on('data', (d) => {
-      stderr += d.toString();
-    });
-
-    proc.on('close', (code) => {
-      activeUploads.delete(uploadId);
-      if (code === 0) {
-        resolve('UPLOAD_OK');
-      } else {
-        reject(new Error(`rsync exit ${code}\n${stderr.trim()}`));
-      }
-    });
-  });
-}
-function uploadFolder(profile, localDir, remoteDir, uploadId, onProgress) {
-  return new Promise((resolve, reject) => {
-    const host = profile.host;
-    const port = String(profile.port ?? 22);
-    const user = profile.user;
-    const key = expandHome(profile.identityFile);
-
-    // Always create a subfolder on the server named after the selected folder:
-    // remoteDir/<folderName>/...
-    const folderName = path.basename(localDir);
-    const remoteTarget = `${remoteDir.replace(/\/+$/, '')}/${folderName}`;
-
-    // Ensure the target folder exists on the server
-    const mkdirArgs = [
-      '-i', key,
-      '-p', port,
-      `${user}@${host}`,
-      `mkdir -p "${remoteTarget}"`
-    ];
-    const mkdirProc = spawn('ssh', mkdirArgs);
-
-    let mkdirStderr = '';
-    mkdirProc.stderr.on('data', (d) => (mkdirStderr += d.toString()));
-
-    mkdirProc.on('close', (code) => {
-      if (code !== 0) {
-        reject(new Error(`ssh mkdir exit ${code}\n${mkdirStderr.trim()}`));
-        return;
-      }
-
-      // Copy the CONTENTS of the folder into remoteTarget/ (note the trailing slash on localDir)
-      const args = [
-        '-a',
-        '--human-readable',
-        '--info=progress2',
-        '--exclude=.DS_Store',
-        '--exclude=._*',
-        '-e',
-        `ssh -i ${key} -p ${port}`,
-        `${localDir.replace(/\/+$/, '')}/`,
-        `${user}@${host}:${remoteTarget}/`
-      ];
-
-      const proc = spawn('rsync', args);
-      activeUploads.set(uploadId, { proc, remoteTarget, profile });
-
-      let stdoutBuf = '';
-      let stderr = '';
-
-      proc.stdout.on('data', (d) => {
-        stdoutBuf += d.toString().replace(/\r/g, '\n');
-        const lines = stdoutBuf.split(/\n/);
-        stdoutBuf = lines.pop() || '';
-
-        for (const raw of lines) {
-          const line = raw.trim();
-          if (!line) continue;
-
-          const pm = line.match(/^([\d.,]+[KMGTP]?B?)\s+(\d+)%\s+(\S+\/s)\s+(\d+:\d+(?::\d+)?)/);
-          if (pm && typeof onProgress === 'function') {
-            const transferredToken = pm[1];
-            const percent = Number(pm[2]);
-            const speed = pm[3];
-            const eta = pm[4];
-
-            const transferredBytes = humanToBytes(transferredToken);
-            onProgress({ transferredBytes, percent, speed, eta });
-            continue; // don't append progress lines to the log
-          }
-
-          // Folder sync can print tons of filenames; keep the log clean.
-          // If you want verbose filenames later, we can add a "Verbose log" toggle.
-          // For now: ignore non-progress stdout lines.
-        }
-      });
-
-      proc.stderr.on('data', (d) => {
-        stderr += d.toString();
-      });
-
-      proc.on('close', (code2) => {
-        activeUploads.delete(uploadId);
-        if (code2 === 0) resolve('UPLOAD_OK');
-        else reject(new Error(`rsync exit ${code2}\n${stderr.trim()}`));
-      });
-    });
-  });
-}
-
-function listRemoteDirs(profile, rootPath) {
-  return new Promise((resolve, reject) => {
-    const profileName = activeProfileName || profileSelect.value;
-    const allowed = remoteRootsByProfile[profileName] || getEffectiveRootsForProfile(profileName);
-    if (!allowed.includes(rootPath) || isCriticalRemotePath(rootPath)) {
-      reject(new Error('Root path not permès'));
-      return;
-    }
-    const host = profile.host;
-    const port = String(profile.port ?? 22);
-    const user = profile.user;
-    const key = expandHome(profile.identityFile);
-    const findCmd = `if [ ! -d "${rootPath}" ]; then echo "__ROOT_MISSING__"; exit 0; fi; find "${rootPath}" -maxdepth 2 -type d -not -path '*/.*' -print`;
-    const args = ['-i', key, '-p', port, `${user}@${host}`, findCmd];
-    const proc = spawn('ssh', args);
-    let stdout = '';
-    let stderr = '';
-    proc.stdout.on('data', (d) => (stdout += d.toString()));
-    proc.stderr.on('data', (d) => (stderr += d.toString()));
-    proc.on('close', (code) => {
-      if (code === 0) {
-        const lines = stdout.split('\n').map((s) => s.trim()).filter(Boolean);
-        if (lines.includes('__ROOT_MISSING__')) {
-          resolve({ dirs: [], missing: true });
-          return;
-        }
-        resolve({ dirs: lines, missing: false });
-      } else {
-        reject(new Error(`ssh find exit ${code}\n${stderr.trim()}`));
-      }
-    });
-  });
-}
-
-function deleteRemotePath(profile, remotePath) {
-  return new Promise((resolve, reject) => {
-    const host = profile.host;
-    const port = String(profile.port ?? 22);
-    const user = profile.user;
-    const key = expandHome(profile.identityFile);
-    const cmd = `rm -rf -- \"${remotePath}\"`;
-    const args = ['-i', key, '-p', port, `${user}@${host}`, cmd];
-    const proc = spawn('ssh', args);
-    let stderr = '';
-    proc.stderr.on('data', (d) => (stderr += d.toString()));
-    proc.on('close', (code) => {
-      if (code === 0) resolve('DELETE_OK');
-      else reject(new Error(`ssh rm exit ${code}\n${stderr.trim()}`));
-    });
-  });
-}
+const transport = require('./transport').createTransport({ activeUploads });
+const { testSSH, ensureRemoteDir, uploadFile, uploadFolder, listRemoteDirs, runPool } = transport;
+window.addEventListener('beforeunload', () => { transport.cancel(); });
 
 btn.addEventListener('click', async () => {
   if (activityOut) activityOut.textContent = '';
@@ -1160,8 +891,18 @@ btn.addEventListener('click', async () => {
 });
 const btnUpload = document.getElementById('btnUpload');
 const btnUploadFolder = document.getElementById('btnUploadFolder');
+let batchBusy = false;
+function setBatchBusy(value) {
+  batchBusy = value;
+  btnUpload.disabled = value;
+  btnUploadFolder.disabled = value;
+  profileSelect.disabled = value;
+}
 
 btnUpload.addEventListener('click', async () => {
+  if (batchBusy) return;
+  setBatchBusy(true);
+  transport.beginBatch();
   if (activityOut) activityOut.textContent = '';
   if (uploadsList) uploadsList.innerHTML = '';
   startLogSession('upload_files');
@@ -1204,26 +945,6 @@ btnUpload.addEventListener('click', async () => {
 
     // Upload in parallel with a small concurrency limit (robust + fast)
     const MAX_PARALLEL = 3;
-
-    async function runPool(items, limit, worker) {
-      const executing = new Set();
-      const results = [];
-
-      for (const item of items) {
-        const p = Promise.resolve().then(() => worker(item));
-        results.push(p);
-        executing.add(p);
-
-        const clean = () => executing.delete(p);
-        p.then(clean).catch(clean);
-
-        if (executing.size >= limit) {
-          await Promise.race(executing);
-        }
-      }
-
-      return Promise.allSettled(results);
-    }
 
     const settled = await runPool(files.map((localFile, idx) => ({ localFile, idx })), MAX_PARALLEL, async ({ localFile, idx }) => {
       const filename = path.basename(localFile);
@@ -1270,11 +991,14 @@ btnUpload.addEventListener('click', async () => {
     log(t('status.errorHeader'));
     log(formatAppError(err, { path: remoteDirInput.value.trim() }));
     if (currentLogFile) log(t('status.logSaved', { path: currentLogFile }));
-  }
+  } finally { transport.endBatch(); setBatchBusy(false); }
 });
 
 if (btnUploadFolder) {
   btnUploadFolder.addEventListener('click', async () => {
+    if (batchBusy) return;
+    setBatchBusy(true);
+    transport.beginBatch();
     if (activityOut) activityOut.textContent = '';
     if (uploadsList) uploadsList.innerHTML = '';
     startLogSession('upload_folder');
@@ -1288,15 +1012,10 @@ if (btnUploadFolder) {
 
       remoteDirByProfile[activeProfileName || profileSelect.value] = remoteDir;
 
+      const res = await ipcRenderer.invoke('pick-folder');
+      if (res.canceled || !res.filePaths?.length) return;
       log(t('status.ensuringRemoteDir'));
       const remoteDirResolved = await ensureRemoteDir(profile, remoteDir);
-
-      // Select a local folder
-      const res = await ipcRenderer.invoke('pick-folder');
-      if (res.canceled || !res.filePaths?.length) {
-        log(t('status.uploadFolderCancelled'));
-        return;
-      }
 
       const localDir = res.filePaths[0];
       const folderName = path.basename(localDir);
@@ -1329,7 +1048,7 @@ if (btnUploadFolder) {
       log(t('status.errorHeader'));
       log(formatAppError(err, { path: remoteDirInput.value.trim() }));
       if (currentLogFile) log(t('status.logSaved', { path: currentLogFile }));
-    }
+    } finally { transport.endBatch(); setBatchBusy(false); }
   });
 }
 
@@ -1511,51 +1230,38 @@ if (btnResetRemoteRoots) {
 
 if (btnCancelUpload) {
   btnCancelUpload.addEventListener('click', async () => {
-    if (activeUploads.size === 0) {
-      log(t('status.noUploadsRunning'));
-      return;
-    }
-
+    if (!batchBusy) return;
     log(t('status.cancellingUploads', { count: activeUploads.size }));
-
-    const entries = Array.from(activeUploads.entries());
-
-    // First, signal all rsync processes
-    for (const [uploadId, info] of entries) {
-      try {
-        info.proc.kill('SIGINT');
-        updateUploadRow(uploadId, { status: 'cancelling' });
-      } catch (_) {
-        // ignore
-      }
-    }
-
-    // Optionally delete remote targets
-    if (chkDeleteOnCancel?.checked) {
-      for (const [uploadId, info] of entries) {
-        if (!info.remoteTarget || !info.profile) continue;
-        try {
-          const res = await deleteRemotePath(info.profile, info.remoteTarget);
-          log(t('status.remoteDeleted', { id: uploadId, result: res }));
-        } catch (err) {
-          log(t('status.remoteDeleteError', { id: uploadId, error: String(err.message || err) }));
-        }
-      }
-    }
+    await transport.cancel();
+    log(t('status.uploadCancelled'));
   });
 }
+
+document.getElementById('btnImportConfig').addEventListener('click', async () => {
+  if (batchBusy) return;
+  try {
+    if (await ipcRenderer.invoke('import-config')) { bootstrap(); document.getElementById('configStatus').textContent = 'Configuració importada.'; }
+  } catch (err) { document.getElementById('configStatus').textContent = String(err.message || err); }
+});
 
 function bootstrap() {
   try {
     currentLanguage = getStoredLanguage();
+    applyTranslations();
     configCache = loadConfig();
     initProfiles(configCache);
     applyTranslations();
+    btn.disabled = false; btnUpload.disabled = false; btnUploadFolder.disabled = false;
+    document.getElementById('configStatus').textContent = 'Perfils carregats. Pots importar una altra configuració.';
     log(t('status.configLoaded'));
     refreshLogsSelect();
   } catch (err) {
-    log(t('status.configLoadError'));
-    log(formatAppError(err));
+    btn.disabled = true; btnUpload.disabled = true; btnUploadFolder.disabled = true;
+    if (err.code === 'ENOENT') {
+      log('Benvingut. Importa la configuració dels teus servidors amb el botó superior.');
+    } else {
+      log(t('status.configLoadError')); log(formatAppError(err));
+    }
   }
 }
 
