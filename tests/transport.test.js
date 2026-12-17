@@ -44,7 +44,6 @@ test('real system rsync uploads files and folders with special characters and pr
   assert.equal(fs.readFileSync(path.join(destination, path.basename(source), path.basename(file)), 'utf8'), 'payload\n');
   assert.equal(fs.existsSync(path.join(destination, path.basename(source), '.DS_Store')), false);
   assert.equal(fs.readFileSync(file, 'utf8'), 'payload\n');
-  assert.ok((await transport.listRemoteDirs(profile, destination)).dirs.includes(destination));
   transport.endBatch();
 });
 test('pool waits for all jobs and continues after failure without exceeding limit', async () => {
@@ -61,7 +60,7 @@ test('pool waits for all jobs and continues after failure without exceeding limi
 });
 test('missing executable rejects rather than crashing or hanging', async () => {
   const transport = createTransport({ ssh: '/nonexistent/uploader-ssh' });
-  await assert.rejects(transport.testSSH(profile), /No s'ha pogut executar/);
+  await assert.rejects(transport.browse(profile, '/tmp/x'), /No s'ha pogut executar/);
 });
 test('cancel stops pending queue and waits for active process to close', async () => {
   let launched = 0;
@@ -89,4 +88,41 @@ test('cancel works where timers are plain numbers, as in the Electron preload', 
   await work;
   assert.equal(timers.size, 0);
   transport.endBatch();
+});
+
+test('browse lists one level and existing finds only names already there', async t => {
+  const { dir, transport } = fixture(t);
+  const root = path.join(dir, "root ' é"); fs.mkdirSync(path.join(root, 'b dir', 'deeper'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'a10')); fs.mkdirSync(path.join(root, 'a2')); fs.mkdirSync(path.join(root, '.git'));
+  fs.writeFileSync(path.join(root, "it's $(x).txt"), ''); fs.writeFileSync(path.join(root, '.env'), '');
+  fs.symlinkSync(path.join(root, 'b dir'), path.join(root, 'link'));
+  const listing = await transport.browse(profile, root);
+  assert.deepEqual(listing.dirs, ['a2', 'a10', 'b dir', 'link']);
+  assert.deepEqual(listing.files, ["it's $(x).txt"]);
+  assert.equal((await transport.browse(profile, path.join(root, 'nope'))).missing, true);
+  await assert.rejects(transport.browse(profile, path.join(root, "it's $(x).txt")), /NOT_A_DIR/);
+  fs.mkdirSync(path.join(root, 'empty'));
+  assert.deepEqual((await transport.browse(profile, path.join(root, 'empty'))).dirs, []);
+  assert.deepEqual(await transport.existing(profile, root, ['new', "it's $(x).txt", 'a2']), ["it's $(x).txt", 'a2']);
+  await assert.rejects(transport.browse(profile, '/etc'), { code: 'PROTECTED_PATH' });
+});
+
+test('folder progress follows the file list whichever way rsync counts', async () => {
+  for (const order of [[1, 2, 3], [3, 2, 1]]) {
+    const { EventEmitter } = require('node:events');
+    let call = 0;
+    const transport = createTransport({ spawn: () => {
+      const proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill() {} });
+      const first = call++ === 0;
+      setImmediate(() => {
+        if (first) proc.stdout.emit('data', '/srv/www/site\n');
+        else for (const n of order) proc.stdout.emit('data', `  3000 100%  76.92MB/s   00:00:00 (xfer#1, to-check=${n}/4)\n`);
+        proc.emit('close', 0);
+      });
+      return proc;
+    } });
+    const seen = [];
+    await transport.uploadFolder(profile, '/tmp/site', '/srv/www', 'id', p => seen.push(p.percent));
+    assert.deepEqual(seen, [null, 50, 75]);
+  }
 });

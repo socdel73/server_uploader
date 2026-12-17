@@ -1,6 +1,6 @@
 {
   "name": "server-uploader",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Electron desktop app for uploading files and folders to remote servers over SSH and rsync.",
   "main": "main.js",
   "scripts": {
@@ -40,7 +40,9 @@
       "!docs{,/**}",
       "!dist{,/**}",
       "!release{,/**}",
-      "transport.js"
+      "transport.js",
+      "i18n.js",
+      "fonts/**/*"
     ],
     "asar": true,
     "mac": {

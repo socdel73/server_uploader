@@ -6,16 +6,13 @@ It is designed as a practical local utility for people who want a simple UI for 
 
 ## Features
 
-- Multiple SSH profiles
-- Per-profile remote roots
-- Remote destination builder
-- File uploads
-- Folder uploads
-- Parallel file uploads
-- Upload queue with progress cards
-- Connection test
-- Session logs with local history
-- Safe cancellation that preserves remote content
+- Browse server folders and drop files or folders to upload them there
+- Multiple SSH profiles, each with its own folders in the sidebar
+- Warning before anything on the server is replaced
+- Parallel uploads with a queue, progress, stop and retry
+- Connection errors explained, with the next step to fix them
+- Upload history stored locally
+- Catalan, Spanish and English; light and dark appearance
 
 ## Requirements
 
@@ -23,7 +20,7 @@ It is designed as a practical local utility for people who want a simple UI for 
 - `ssh` installed on the local machine
 - `rsync` installed on the local machine
 - The server's host key already in `known_hosts` (connect once with `ssh` from a terminal); unknown hosts are rejected
-- macOS for uploads: the app uses the system `/usr/bin/ssh` and `/usr/bin/rsync`, so Windows is not supported in 1.0.1
+- macOS for uploads: the app uses the system `/usr/bin/ssh` and `/usr/bin/rsync`, so Windows is not supported
 - Local config file at `~/.config/server_uploader/config.json`
 
 ## Install
@@ -81,7 +78,7 @@ The app reads configuration from:
 }
 ```
 
-You can also import an existing `config.json` with the button at the top of the app. Any previous config is backed up first.
+You can also import an existing `config.json` from the app. Any previous config is backed up first.
 
 ## Config fields
 
@@ -97,17 +94,14 @@ Per profile:
 - `user`: SSH user
 - `identityFile`: local private key path
 - `knownHosts`: optional known hosts path
-- `remoteRoots`: allowed base directories for that profile
+- `remoteRoots`: folders shown in the sidebar for that profile
 - `remoteDirDefault`: optional default destination path
 
 ## Usage
 
-1. Select a profile.
-2. Review or edit the destination path.
-3. Optionally list remote directories under one of the configured roots.
-4. Use `Test connection` to verify SSH access.
-5. Upload files or a folder.
-6. Review progress cards and logs.
+1. Choose a server. The app connects and opens the last folder you used.
+2. Open the destination folder, type its path, or create a new one.
+3. Drop files and folders on the window, or pick them with the yellow button.
 
 ## Notes
 
@@ -117,5 +111,7 @@ Per profile:
 - The current UI follows the shared brand direction used across related local tools.
 
 ## License
+
+The League Spartan font in `fonts/` is licensed under the SIL Open Font License (`fonts/OFL.txt`).
 
 MIT

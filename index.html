@@ -3,200 +3,101 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Server Uploader 1.0.1</title>
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Server Uploader</title>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <main class="app-shell">
-      <section class="panel" style="padding:16px">
-        <button id="btnImportConfig" type="button">Importa configuració de servidors</button>
-        <span id="configStatus" role="status">Selecciona el config.json del teu projecte si encara no tens perfils.</span>
-      </section>
-      <section class="hero panel panel-hero">
-        <div class="hero-topbar">
-          <div class="hero-topbar-left">
-            <p class="eyebrow" data-i18n="hero.badge">Utilitat local</p>
-            <span class="hero-chip">SSH + rsync</span>
+    <svg hidden>
+      <symbol id="i-folder" viewBox="0 0 20 20"><path d="M2 5.5A1.5 1.5 0 0 1 3.5 4h4l2 2h7A1.5 1.5 0 0 1 18 7.5v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 14.5z" /></symbol>
+      <symbol id="i-file" viewBox="0 0 20 20"><path d="M5 2.5h6.5L15.5 6.5v11H5z M11.5 2.5v4h4" /></symbol>
+    </svg>
+
+    <nav class="sidebar" aria-labelledby="serversTitle">
+      <h2 id="serversTitle" data-i18n="servers.title"></h2>
+      <ul id="servers" class="servers"></ul>
+      <div class="sidebar-foot">
+        <button id="btnImport" type="button" class="side-button" data-i18n="servers.import"></button>
+        <button id="btnHistory" type="button" class="side-button" data-i18n="history.open"></button>
+        <select id="language" data-i18n-label="language.label">
+          <option value="ca">Català</option>
+          <option value="es">Español</option>
+          <option value="en">English</option>
+        </select>
+      </div>
+    </nav>
+
+    <main id="main">
+      <header class="folder-head" id="folderHead">
+        <div class="folder-name">
+          <h1 id="folderTitle" tabindex="-1"></h1>
+          <div class="path-line" id="pathLine">
+            <span id="crumbs" class="crumbs"></span>
+            <button id="btnEditPath" type="button" class="link" data-i18n="path.edit"></button>
+            <button id="btnPin" type="button" class="link"></button>
           </div>
-          <div class="lang-switcher" role="group" aria-label="Language selector">
-            <button class="lang-btn is-active" type="button" data-lang="ca">CAT</button>
-            <button class="lang-btn" type="button" data-lang="es">ES</button>
-            <button class="lang-btn" type="button" data-lang="en">EN</button>
-          </div>
+          <form id="pathForm" class="path-form" hidden>
+            <input id="pathInput" type="text" spellcheck="false" autocomplete="off" data-i18n-label="path.label" placeholder="/srv/www/client" />
+            <button type="submit" class="button" data-i18n="path.go"></button>
+            <button type="button" id="btnPathCancel" class="link" data-i18n="common.cancel"></button>
+          </form>
         </div>
-        <h1 data-i18n="hero.title">Server Uploader</h1>
-        <p class="hero-copy" data-i18n="hero.copy">
-          Pujador d'escriptori per enviar fitxers i carpetes a servidors remots amb perfils,
-          destins assistits, cua visual i logs locals.
-        </p>
+        <div class="folder-actions">
+          <button id="btnNewFolder" type="button" class="button" data-i18n="folder.new"></button>
+          <button id="btnChoose" type="button" class="button primary" data-i18n="upload.choose"></button>
+        </div>
+      </header>
+
+      <section id="content" class="content" aria-labelledby="folderTitle"></section>
+
+      <section id="transfers" class="transfers" aria-labelledby="transfersTitle" hidden>
+        <header>
+          <h2 id="transfersTitle"></h2>
+          <button id="btnRetry" type="button" class="button" data-i18n="transfers.retry" hidden></button>
+          <button id="btnCancel" type="button" class="button" data-i18n="transfers.cancel" hidden></button>
+          <button id="btnClear" type="button" class="button" data-i18n="transfers.clear" hidden></button>
+        </header>
+        <ul id="transferList"></ul>
       </section>
 
-      <section class="workspace-grid">
-        <div class="workspace-main">
-          <section class="panel panel-warm">
-            <div class="section-head">
-              <div>
-                <h2 class="profile-title-row">
-                  <span data-i18n="profile.title">Perfil actiu</span>
-                  <span class="profile-title-meta" id="activeProfileLabel">→ produccio</span>
-                </h2>
-                <p class="section-copy" data-i18n="profile.copy">Selecciona servidor, revisa el perfil carregat i prova la connexió abans de pujar.</p>
-              </div>
-            </div>
-
-            <div class="profile-grid">
-              <label class="field">
-                <span class="field-label" data-i18n="profile.label">Profile</span>
-                <select id="profileSelect"></select>
-              </label>
-            </div>
-          </section>
-
-          <section class="panel panel-cool">
-            <div class="section-head">
-              <div>
-                <h2 data-i18n="remote.title">Desti remot</h2>
-                <p class="section-copy" data-i18n="remote.copy">Organitza el desti remot amb dues capes: primer la base manual i després l'assistent per refinar-la.</p>
-              </div>
-            </div>
-
-            <div class="remote-accordion">
-              <details class="remote-section">
-                <summary class="remote-summary">
-                  <span class="remote-summary-title" data-i18n="remote.baseTitle">Desti remot</span>
-                  <span class="remote-summary-meta" id="remoteDirDefaultLabel"></span>
-                </summary>
-
-                <div class="remote-section-body">
-                  <div class="assistant-box">
-                    <div class="assistant-head">
-                      <p class="section-copy" data-i18n="remote.copy">Tria la base de desti, llista subdirectoris i, si cal, afegeix una subcarpeta nova per construir el desti final.</p>
-                    </div>
-
-                    <div class="root-manager-grid">
-                      <label class="field inline-field field-wide">
-                        <span class="field-label" data-i18n="assistant.base">Base</span>
-                        <select id="remoteRootSelect"></select>
-                      </label>
-                      <button id="btnUseRemoteRoot" type="button" data-i18n="roots.use">Usa base</button>
-
-                      <label class="field field-wide">
-                        <span class="field-label" data-i18n="roots.newLabel">Nova base remota</span>
-                        <input id="remoteRootInput" type="text" data-i18n-placeholder="roots.newPlaceholder" placeholder="/srv/www/client" autocomplete="off" />
-                      </label>
-                      <button id="btnAddRemoteRoot" type="button" data-i18n="roots.add">Afegir base</button>
-
-                      <label class="field inline-field field-wide">
-                        <span class="field-label" data-i18n="remote.dirLabel">Remote dir</span>
-                        <input id="remoteDirInput" type="text" autocomplete="off" />
-                      </label>
-                      <button id="btnRemoveRemoteRoot" type="button" data-i18n="roots.remove">Eliminar</button>
-                    </div>
-
-                    <div class="root-manager-actions">
-                      <button id="btnResetRemoteRoots" type="button" data-i18n="roots.reset">Reset bases</button>
-                    </div>
-
-                    <div class="field-hint-grid">
-                      <p class="hint-line"><span data-i18n="remote.exampleLabel">Exemple:</span> <code>/srv/www/uploads</code></p>
-                      <p class="hint-line"><span data-i18n="remote.defaultLabel">Per defecte:</span> <span id="remoteDirBaseDefaultLabel"></span></p>
-                    </div>
-
-                    <p id="remoteRootsHint" class="hint-line" data-i18n="roots.hint">Només es permeten rutes de treball segures. Mai no s’oferiran directoris crítics del servidor.</p>
-
-                    <div class="assistant-grid">
-                      <button id="btnFetchRemoteDirs" type="button" data-i18n="assistant.list">Llistar</button>
-                      <div></div>
-
-                      <label class="field inline-field field-wide">
-                        <span class="field-label" data-i18n="assistant.subfolder">Subdirectori existent</span>
-                        <select id="remoteDirList">
-                          <option value="" data-i18n="assistant.chooseListed">(tria una carpeta llistada)</option>
-                        </select>
-                      </label>
-                      <button id="btnUseRemoteDir" type="button" data-i18n="assistant.use">Usa</button>
-
-                      <label class="field inline-field field-wide">
-                        <span class="field-label" data-i18n="assistant.newSubfolder">Subcarpeta nova</span>
-                        <input id="newSubfolderInput" type="text" data-i18n-placeholder="assistant.newSubfolderPlaceholder" placeholder="ex: projecte_X" autocomplete="off" />
-                      </label>
-                      <button id="btnComposeRemote" type="button" data-i18n="assistant.compose">Construeix cami</button>
-                    </div>
-
-                    <p id="remoteDirHint" class="hint-line" data-i18n="assistant.hint">Llista nomes directoris (nivell 2) dins la base seleccionada.</p>
-                  </div>
-                </div>
-              </details>
-            </div>
-          </section>
-        </div>
-
-        <aside class="workspace-side">
-          <section class="panel panel-actions-strip">
-            <div class="section-head compact-head">
-              <div>
-                <h2 data-i18n="actions.title">Accions</h2>
-                <p class="section-copy" data-i18n="actions.copy">Tria si vols comprovar connexio, pujar fitxers solts o sincronitzar una carpeta.</p>
-              </div>
-            </div>
-
-            <div class="actions-grid">
-              <button id="btnTest" type="button" data-i18n="actions.test">Test connection</button>
-              <button id="btnUpload" type="button" class="primary-action" data-i18n="actions.uploadFiles">Upload file(s)</button>
-              <button id="btnUploadFolder" type="button" class="primary-action" data-i18n="actions.uploadFolder">Upload folder</button>
-              <button id="btnCancelUpload" type="button" data-i18n="actions.cancel">Cancella upload</button>
-            </div>
-
-          </section>
-
-          <section class="panel panel-warm uploads-panel">
-            <div class="section-head compact-head">
-              <div>
-                <h2 data-i18n="uploads.title">Uploads</h2>
-                <p id="uploadsHint" class="section-copy" data-i18n="uploads.hint">Cada upload apareix com una targeta.</p>
-              </div>
-            </div>
-
-            <div class="upload-subpanel">
-              <div class="upload-subpanel-head">
-                <h3 data-i18n="uploads.activityTitle">Activitat actual</h3>
-                <p class="section-copy" data-i18n="uploads.activityCopy">Sortida viva de la sessió actual, proves de connexió i missatges d'estat.</p>
-              </div>
-              <pre id="activityOut"></pre>
-            </div>
-
-            <div class="upload-subpanel">
-              <div class="upload-subpanel-head">
-                <h3 data-i18n="uploads.queueTitle">Cua d'uploads</h3>
-                <p class="section-copy" data-i18n="uploads.queueCopy">Targetes de progrés i estat de cada fitxer o carpeta que està passant per la cua.</p>
-              </div>
-              <div id="uploadsList" class="uploads"></div>
-            </div>
-          </section>
-
-          <section class="panel panel-cool logs-panel">
-            <details class="logs-details">
-              <summary class="remote-summary">
-                <span class="remote-summary-title" data-i18n="logs.title">Logs</span>
-                <span class="remote-summary-meta" data-i18n="logs.copy">Consulta sessions anteriors o obre la carpeta local de logs.</span>
-              </summary>
-
-              <div class="remote-section-body">
-                <div class="logs-toolbar">
-                  <select id="selLogs" title="Selecciona un log"></select>
-                  <button id="btnRefreshLogs" type="button" data-i18n="logs.refresh">Refresca</button>
-                  <button id="btnViewLogRaw" type="button" data-i18n="logs.viewRaw">Veure brut</button>
-                  <button id="btnOpenLogsFolder" type="button" data-i18n="logs.openFolder">Carpeta logs</button>
-                </div>
-                <pre id="out"></pre>
-              </div>
-            </details>
-          </section>
-        </aside>
-      </section>
+      <div id="dropCover" class="drop-cover" hidden><p id="dropText"></p></div>
+      <p id="announcer" class="sr-only" role="status"></p>
     </main>
 
+    <dialog id="conflictDialog" aria-labelledby="conflictTitle">
+      <h1 id="conflictTitle"></h1>
+      <p data-i18n="conflict.body"></p>
+      <ul id="conflictList" class="conflict-list"></ul>
+      <form method="dialog">
+        <button value="" class="button" autofocus data-i18n="common.cancel"></button>
+        <button value="replace" class="button primary" data-i18n="conflict.replace"></button>
+      </form>
+    </dialog>
 
+    <dialog id="folderDialog" aria-labelledby="folderDialogTitle">
+      <h1 id="folderDialogTitle" data-i18n="folder.new"></h1>
+      <form id="folderForm">
+        <label for="folderInput" data-i18n="folder.nameLabel"></label>
+        <input id="folderInput" type="text" required autofocus spellcheck="false" autocomplete="off" aria-describedby="folderError" />
+        <p id="folderError" class="form-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" id="btnFolderCancel" class="button" data-i18n="common.cancel"></button>
+          <button type="submit" id="btnFolderCreate" class="button primary" data-i18n="folder.create"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="historyDialog" class="history" aria-labelledby="historyTitle" closedby="any">
+      <header>
+        <h1 id="historyTitle" data-i18n="history.title"></h1>
+        <button type="button" id="btnLogsFolder" class="link" data-i18n="history.folder"></button>
+        <form method="dialog"><button class="button" autofocus data-i18n="common.close"></button></form>
+      </header>
+      <div class="history-body">
+        <ul id="historyList"></ul>
+        <pre id="historyText" tabindex="0"></pre>
+      </div>
+    </dialog>
   </body>
 </html>
