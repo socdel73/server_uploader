@@ -254,9 +254,13 @@ main {
 
 table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
 th { position: sticky; top: 0; z-index: 1; padding: 0; background: var(--page); border-bottom: 1px solid var(--line); }
-th:nth-child(2) { width: 190px; }
-th:nth-child(3) { width: 96px; }
-th:nth-child(4) { width: 96px; }
+th:nth-child(2) { width: var(--mtime, 190px); }
+th:nth-child(3) { width: var(--size, 96px); }
+th:nth-child(4) { width: var(--kind, 96px); }
+.column-edge { position: absolute; inset: 0 auto 0 -5px; width: 10px; cursor: col-resize; touch-action: none; }
+.column-edge::after { content: ""; position: absolute; inset: 7px 4.5px; background: var(--line); }
+.column-edge:is(:hover, :active, :focus-visible)::after { inset: 0 4px; background: light-dark(#12397f, #ffc91c); }
+.column-edge:focus-visible { outline: none; }
 th button {
   display: flex;
   align-items: center;
@@ -359,14 +363,30 @@ tbody tr.drop-here .entry.folder svg { fill: currentColor; }
 .transfers {
   display: flex;
   flex-direction: column;
-  max-height: 42%;
+  flex: none;
+  position: relative;
+  height: min(var(--activity, 180px), 60vh);
   container: transfers / inline-size;
   padding: 12px 24px 14px;
   background: var(--raised);
 }
 .transfers header { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .transfers h2 { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
-.transfers ul { min-height: 0; overflow-y: auto; }
+.activity-body { flex: 1; min-height: 0; display: flex; gap: 16px; }
+.activity-body > * { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; }
+.activity-body ul { container: activity-list / inline-size; overflow-x: hidden; }
+.activity-body pre { margin: 0; padding: 8px 12px; border-radius: 7px; background: var(--page); font: 12px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.transfers header { flex-wrap: wrap; }
+.transfers .button { min-height: 28px; padding: 0 11px; }
+.button[aria-pressed="true"] { background: light-dark(#12397f, #2a519c); border-color: transparent; color: #fff; }
+.splitter-top { position: absolute; z-index: 2; inset: -4px 0 auto; height: 8px; cursor: row-resize; touch-action: none; }
+.splitter-top::after { content: ""; position: absolute; inset: 3px 0; }
+.splitter-top:is(:hover, :active, :focus-visible)::after { background: var(--signal); }
+.splitter-top:focus-visible { outline: none; }
+.transfers .file-now { grid-column: 1 / -1; padding-inline-start: 23px; overflow: hidden; color: var(--quiet); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
+.side-button { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.side-button em { min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--signal); color: var(--on-signal); font-size: 12px; font-style: normal; font-weight: 700; text-align: center; }
+.side-button[aria-expanded="true"] { background: var(--brand-hover); }
 .transfers li {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 160px 150px;
@@ -382,6 +402,10 @@ tbody tr.drop-here .entry.folder svg { fill: currentColor; }
 .transfers .problem { grid-column: 1 / -1; overflow-wrap: anywhere; }
 
 @container transfers (max-width: 560px) {
+  .activity-body { flex-direction: column; gap: 8px; }
+}
+/* The list gets narrow in a small window and also next to the live log. */
+@container activity-list (max-width: 560px) {
   .transfers li { grid-template-columns: minmax(0, 1fr) auto; }
   .transfers progress { grid-row: 2; grid-column: 1 / -1; }
   .transfers li:not([data-status="uploading"]) progress { display: none; }

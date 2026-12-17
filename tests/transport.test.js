@@ -164,7 +164,9 @@ test('remove deletes only the named entries and never follows links', async t =>
   fs.mkdirSync(path.join(dir, 'target')); fs.writeFileSync(path.join(dir, 'target', 'precious'), '');
   fs.symlinkSync(path.join(dir, 'target'), path.join(dir, 'link'));
   fs.mkdirSync(path.join(dir, "old ' *", 'sub'), { recursive: true }); fs.writeFileSync(path.join(dir, 'other'), '');
-  await transport.remove(profile, dir, ['link', "old ' *"]);
+  const seen = [];
+  await transport.remove(profile, dir, ['link', "old ' *"], file => seen.push(file));
+  assert.deepEqual(seen.sort(), ['link', "old ' *", "old ' */sub"]);
   assert.deepEqual(fs.readdirSync(dir).sort(), ['fake-ssh', 'other', 'target']);
   assert.equal(fs.existsSync(path.join(dir, 'target', 'precious')), true);
   await assert.rejects(transport.remove(profile, dir, ['ghost']), /NOT_FOUND/);
@@ -177,7 +179,9 @@ test('download copies files, linked files and folders', async t => {
   const source = path.join(dir, "web ' $(x)"), local = path.join(dir, 'local é'); fs.mkdirSync(path.join(source, 'sub'), { recursive: true }); fs.mkdirSync(local);
   fs.writeFileSync(path.join(source, 'sub', "l'estiu.txt"), 'sol'); fs.symlinkSync(path.join(source, 'sub', "l'estiu.txt"), path.join(source, 'link.txt'));
   transport.beginBatch();
-  await transport.download(profile, dir, path.basename(source), true, path.join(local, 'web 2'), 'a');
+  const files = [];
+  await transport.download(profile, dir, path.basename(source), true, path.join(local, 'web 2'), 'a', ({ file }) => file && files.push(file));
+  assert.ok(files.includes("sub/l'estiu.txt"), files.join());
   await transport.download(profile, path.join(source, 'sub'), "l'estiu.txt", false, path.join(local, 'estiu 2.txt'), 'b');
   await transport.download(profile, source, 'link.txt', false, path.join(local, 'link.txt'), 'c');
   transport.endBatch();

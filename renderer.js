@@ -398,14 +398,14 @@ function explain(error) {
 }
 
 // Runs one change and reloads the folder, whatever the result: part of it may have been done.
-async function change({ dir, names, run, done, undo, keep = [] }) {
+async function change({ dir, names, label, sign, run, done, undo, keep = [] }) {
   const name = server;
   if (working) return false;
   if (inUse(name, dir, names)) { tell(t('change.inUse'), { error: true }); return false; }
   working = true;
   renderStatus();
   let failure = null;
-  try { await run(config.profiles[name]); } catch (error) { failure = error; }
+  try { await track({ label, sign, dir }, run); } catch (error) { failure = error; }
   working = false;
   if (server === name && view.path === dir) {
     await openFolder(dir, { refresh: true });
@@ -418,7 +418,7 @@ async function change({ dir, names, run, done, undo, keep = [] }) {
 
 function renameTo(dir, from, to) {
   const step = (a, b, undo) => ({
-    dir, names: [a], keep: [b], done: t('change.renamed', { name: b }),
+    dir, names: [a], keep: [b], sign: 'edit', label: t('op.rename', { from: a, to: b }), done: t('change.renamed', { name: b }),
     run: profile => transport.rename(profile, dir, a, b), undo,
   });
   return change(step(from, to, step(to, from)));
@@ -459,7 +459,8 @@ function startRename() {
 
 function moveTo(target, names = [...selection], dir = view.path) {
   if (!names.length || target === dir || names.some(name => `${target}/`.startsWith(`${join(dir, name)}/`))) return;
-  const back = { dir: target, names, done: t('change.movedBack', { count: names.length }), run: profile => transport.move(profile, target, names, dir) };
+  const list = names.slice(0, 5).join(', ') + (names.length > 5 ? '…' : '');
+  const back = { dir: target, names, sign: 'move', label: t('op.moveBack', { names: list }), done: t('change.movedBack', { count: names.length }), run: profile => transport.move(profile, target, names, dir) };
   const name = server;
   const undo = async () => {
     // The entries come back here, so this is the folder to reload.
@@ -469,7 +470,7 @@ function moveTo(target, names = [...selection], dir = view.path) {
     change({ ...back, dir, keep: names });
   };
   return change({
-    dir, names, done: t('change.moved', { count: names.length, folder: folderName(target) }),
+    dir, names, sign: 'move', label: t('op.move', { names: list, folder: folderName(target) }), done: t('change.moved', { count: names.length, folder: folderName(target) }),
     run: profile => transport.move(profile, dir, names, target),
   }).then(ok => { if (ok && notice) { notice.undo = undo; renderStatus(); } });
 }
@@ -479,7 +480,10 @@ async function deleteSelection() {
   const dir = view.path;
   if (!names.length || working) return;
   const sure = await confirm({ title: t('delete.title', { count: names.length, name: names[0] }), body: t('delete.body'), names: names.length > 1 ? names : [], action: t('delete.action'), danger: true });
-  if (sure && view.path === dir) change({ dir, names, done: t('change.deleted', { count: names.length }), run: profile => transport.remove(profile, dir, names) });
+  if (sure && view.path === dir) change({
+    dir, names, sign: 'trash', label: t('op.delete', { names: names.slice(0, 5).join(', ') + (names.length > 5 ? '…' : '') }),
+    done: t('change.deleted', { count: names.length }), run: (profile, onFile) => transport.remove(profile, dir, names, onFile),
+  });
 }
 
 function confirm({ title, body, names, action, danger = false }) {
@@ -572,6 +576,8 @@ async function openFolder(value, { refresh = false, travel = false } = {}) {
     render();
     if (hadFocus) $('folderTitle').focus();
   }
+  const started = performance.now();
+  tellLive(`${name}  ${t('folder.loading')} ${value ?? '~'}`);
   try {
     // Without a folder to start from, use the user's own on the server.
     if (value === null) {
@@ -580,6 +586,7 @@ async function openFolder(value, { refresh = false, travel = false } = {}) {
     }
     const listing = await transport.browse(config.profiles[name], value);
     if (session !== sessions[name]) return;
+    tellLive(`${name}  ${listing.path}: ${t('list.total', { count: listing.entries.length })} (${((performance.now() - started) / 1000).toFixed(1)} s)`);
     connection[name] = 'ok';
     if (current !== visit) return renderServers();
     view = { state: 'ready', path: listing.path, listing };
@@ -587,6 +594,7 @@ async function openFolder(value, { refresh = false, travel = false } = {}) {
     store('lastFolder', { ...stored('lastFolder', {}), [name]: listing.path });
   } catch (error) {
     if (session !== sessions[name]) return;
+    tellLive(`ERROR  ${name}  ${error.message || error}`);
     const kind = errorKind(error);
     const unreachable = ['hostKey', 'hostChanged', 'auth', 'network'].includes(kind);
     // Any other problem is about the folder: the server did answer.
@@ -701,16 +709,13 @@ function freeLocalPath(dir, name, folder) {
 
 function enqueue(job) {
   // A finished panel starts clean with the next upload.
-  if (!running) { transfers.length = 0; $('transferList').replaceChildren(); }
+  if (!running) clearActivity();
   for (const row of job.rows) {
     row.status = 'waiting';
-    row.title = el('span', { className: 'name', title: row.local || join(job.dir, row.name) }, icon(job.kind === 'upload' ? 'up' : 'down'), row.name);
-    row.bar = el('progress', { max: '100', 'aria-label': row.name });
-    row.note = el('span', { className: 'note' });
-    row.problem = el('p', { className: 'problem', hidden: true });
-    row.node = el('li', {}, row.title, row.bar, row.note, row.problem);
+    row.icon = job.kind === 'upload' ? 'up' : 'down';
+    row.hint = row.local || join(job.dir, row.name);
+    addRow(row);
     transfers.push(row);
-    $('transferList').append(row.node);
     setRow(row, 'waiting');
   }
   queue.push(job);
@@ -718,18 +723,110 @@ function enqueue(job) {
   if (!running) work();
 }
 
+function addRow(row) {
+  row.title = el('span', { className: 'name', title: row.hint }, icon(row.icon), row.name);
+  row.bar = el('progress', { max: '100', 'aria-label': row.name });
+  row.note = el('span', { className: 'note' });
+  row.file = el('p', { className: 'file-now', hidden: true });
+  row.problem = el('p', { className: 'problem', hidden: true });
+  row.node = el('li', {}, row.title, row.bar, row.note, row.file, row.problem);
+  $('transferList').append(row.node);
+  $('transferList').scrollTop = $('transferList').scrollHeight;
+}
+
+// What the row is working on at this moment.
+function setFile(row, file) {
+  row.file.textContent = file;
+  row.file.hidden = !file;
+}
+
+// Forgets what has finished.
+function clearActivity() {
+  transfers.length = 0;
+  changes = changes.filter(row => row.status === 'uploading');
+  $('transferList').replaceChildren(...changes.map(row => row.node));
+  unseenError = false;
+}
+
+/* Activity panel */
+
+let changes = []; // rows of the changes made on the server
+let unseenError = false;
+let shown = stored('activityOpen', null); // true, false, or null: only when there is something
+const live = []; // last lines of the live log
+let liveFrame = 0;
+
+const panelOpen = () => shown ?? (transfers.length > 0 || changes.length > 0);
+
+function showPanel(open) {
+  shown = open;
+  store('activityOpen', open);
+  renderTransfers();
+}
+
+function tellLive(text) {
+  live.push(`${new Date().toLocaleTimeString('ca')}  ${text}`);
+  if (live.length > 1000) live.splice(0, live.length - 800);
+  if (!liveFrame) liveFrame = requestAnimationFrame(renderLive);
+}
+function renderLive() {
+  liveFrame = 0;
+  const pre = $('liveLog');
+  if (pre.hidden || $('transfers').hidden) return;
+  // Follow the end, unless someone has scrolled up to read.
+  const following = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 24;
+  pre.textContent = live.join('\n');
+  if (following) pre.scrollTop = pre.scrollHeight;
+}
+function showLive(open) {
+  store('activityLive', open);
+  $('liveLog').hidden = !open;
+  $('btnLive').setAttribute('aria-pressed', String(open));
+  renderLive();
+  if (open) $('liveLog').scrollTop = $('liveLog').scrollHeight;
+}
+
+// Shows one change on the server while it runs, and keeps it in the history.
+async function track({ label, sign, dir }, run) {
+  const name = server;
+  const row = { name: label, icon: sign, hint: `${name}  ${dir}`, change: true };
+  if (changes.length >= 30) changes.shift().node.remove();
+  changes.push(row);
+  addRow(row);
+  setRow(row, 'uploading');
+  renderTransfers();
+  tellLive(`${name}  ${dir}  ${label}`);
+  let failure = null;
+  try {
+    return await run(config.profiles[name], file => { setFile(row, file); tellLive(`  ${file}`); });
+  } catch (error) { failure = error; throw error; } finally {
+    setRow(row, failure ? 'error' : 'done', { error: failure });
+    const line = `${failure ? 'ERROR' : 'OK   '}  ${label}${failure ? `\n${failure.message || failure}` : ''}`;
+    tellLive(line);
+    const now = new Date();
+    const file = path.join(LOGS_DIR, `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}_changes.log`);
+    try {
+      fs.mkdirSync(LOGS_DIR, { recursive: true });
+      fs.appendFileSync(file, `${now.toLocaleTimeString('ca')}  ${name}  ${dir}\n          ${line}\n`);
+    } catch { /* the change matters more */ }
+    renderTransfers();
+  }
+}
+
 function setRow(row, status, { percent = null, speed = '', error = null } = {}) {
   row.status = status;
   row.error = error;
   row.node.dataset.status = status;
   if (percent === null) row.bar.removeAttribute('value'); else row.bar.value = percent;
-  const down = row.job.kind === 'download';
-  const label = { uploading: down ? 'downloading' : 'uploading', done: down ? 'downloaded' : 'uploaded' }[status] || status;
+  if (status !== 'uploading') setFile(row, '');
+  if (status === 'error' && !panelOpen()) unseenError = true;
+  const down = row.job?.kind === 'download';
+  const label = row.change ? { uploading: 'working', done: 'done' }[status] || status : { uploading: down ? 'downloading' : 'uploading', done: down ? 'downloaded' : 'uploaded' }[status] || status;
   row.note.textContent = status === 'uploading' && percent !== null ? `${percent} %  ${speed}` : t(`transfers.${label}`);
   row.problem.hidden = !error;
   if (error) {
     const kind = errorKind(error);
-    row.problem.textContent = kind === 'generic' ? String(error.message || error) : `${t(`error.${kind}.title`)}. ${t(`error.${kind}.body`)}`;
+    row.problem.textContent = kind === 'generic' ? String(error.message || error) : explain(error);
   }
 }
 
@@ -739,6 +836,9 @@ function summary() {
     const down = running.kind === 'download';
     return t(down ? 'transfers.runningDown' : 'transfers.runningUp', { count: transfers.length, done: done.length, path: down ? running.local : running.dir });
   }
+  const change = changes.findLast(row => row.status === 'uploading');
+  if (change) return change.name;
+  if (!transfers.length) return t('activity.title');
   const parts = [];
   const up = done.filter(row => row.job.kind === 'upload').length;
   const failed = listed(transfers, 'error').length + listed(transfers, 'cancelled').length;
@@ -749,15 +849,25 @@ function summary() {
 }
 
 function renderTransfers() {
-  $('transfers').hidden = !transfers.length;
+  const open = panelOpen();
+  const wasHidden = $('transfers').hidden;
+  $('transfers').hidden = !open;
+  if (open) unseenError = false;
+  if (open && wasHidden) renderLive();
+  $('btnActivity').setAttribute('aria-expanded', String(open));
+  const active = [...transfers, ...changes].filter(row => ['uploading', 'waiting'].includes(row.status)).length;
+  $('activityBadge').hidden = !active && !unseenError;
+  $('activityBadge').textContent = active || '!';
+  $('activityBadge').title = t(active ? 'activity.running' : 'activity.error', { count: active });
   $('transfersTitle').textContent = summary();
   $('btnCancel').hidden = !running;
-  $('btnClear').hidden = Boolean(running);
+  $('btnClear').hidden = Boolean(running) || !(transfers.length || changes.length);
   $('btnReveal').hidden = Boolean(running) || !listed(transfers, 'done').some(row => row.job.kind === 'download');
   $('btnRetry').hidden = Boolean(running) || !transfers.some(row => ['error', 'cancelled'].includes(row.status));
 }
 
 function log(line) {
+  tellLive(line);
   try { fs.appendFileSync(logFile, `${new Date().toLocaleTimeString('ca')}  ${line}\n`); } catch { /* the upload matters more */ }
 }
 function startLog(job) {
@@ -780,7 +890,14 @@ async function work() {
       const target = job.kind === 'upload' ? await transport.ensureRemoteDir(job.profile, job.dir) : null;
       await transport.runPool(job.rows, MAX_PARALLEL, async row => {
         setRow(row, 'uploading');
-        const progress = ({ percent, speed }) => { if (row.status === 'uploading') setRow(row, 'uploading', { percent, speed }); };
+        const progress = ({ file, percent, speed }) => {
+          if (file) {
+            if (row.folder) { setFile(row, file); tellLive(`  ${row.name}/${file}`); }
+            return;
+          }
+          if (row.status === 'uploading') setRow(row, 'uploading', { percent, speed });
+        };
+        tellLive(`${job.kind === 'upload' ? '↑' : '↓'}  ${row.name}`);
         try {
           if (job.kind === 'download') {
             row.local = freeLocalPath(job.local, row.name, row.folder);
@@ -1044,7 +1161,8 @@ function openHistory() {
   $('historyText').textContent = files.length ? '' : t('history.empty');
   const buttons = files.map(name => {
     const m = name.match(/^(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)/);
-    const label = m ? new Date(m[1], m[2] - 1, m[3], m[4], m[5], m[6]).toLocaleString(language, { dateStyle: 'medium', timeStyle: 'short' }) : name;
+    const day = name.match(/^(\d{4})(\d\d)(\d\d)_changes/);
+    const label = day ? t('history.changes', { date: new Date(day[1], day[2] - 1, day[3]).toLocaleDateString(language, { dateStyle: 'medium' }) }) : m ? new Date(m[1], m[2] - 1, m[3], m[4], m[5], m[6]).toLocaleString(language, { dateStyle: 'medium', timeStyle: 'short' }) : name;
     const button = el('button', { type: 'button', onclick: () => show(name, button) }, label);
     return button;
   });
@@ -1063,7 +1181,7 @@ function applyLanguage() {
   for (const node of document.querySelectorAll('[data-i18n-placeholder]')) node.placeholder = t(node.dataset.i18nPlaceholder);
   for (const node of document.querySelectorAll('[data-i18n-description]')) node.setAttribute('aria-description', t(node.dataset.i18nDescription));
   for (const node of document.querySelectorAll('[data-i18n-label]')) node.setAttribute('aria-label', t(node.dataset.i18nLabel));
-  for (const row of transfers) if (row.status !== 'uploading') setRow(row, row.status, { error: row.error });
+  for (const row of [...transfers, ...changes]) if (row.status !== 'uploading') setRow(row, row.status, { error: row.error });
   renderTransfers();
 }
 
@@ -1184,35 +1302,90 @@ $('btnMoveHere').addEventListener('click', () => {
   moveTo(moving.at, moving.names, moving.dir);
 });
 
-/* Sidebar width */
+/* Edges that can be dragged: sidebar, columns and activity panel */
 
-const WIDTH = { min: 170, max: 440, normal: 232 };
-function setSidebar(width, { save = true } = {}) {
-  const value = Math.round(Math.min(WIDTH.max, window.innerWidth * 0.4, Math.max(WIDTH.min, width)));
-  document.documentElement.style.setProperty('--sidebar', `${value}px`);
-  $('splitter').setAttribute('aria-valuenow', value);
-  if (save) store('sidebarWidth', value);
-  return value;
+// begin() is called when a drag starts and returns what to do for each distance moved.
+function adjustable(node, { axis = 'x', begin, end, reset }) {
+  const at = event => (axis === 'x' ? event.clientX : event.clientY);
+  node.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    node.setPointerCapture(event.pointerId);
+    const from = at(event), apply = begin();
+    const move = moved => apply(at(moved) - from);
+    node.addEventListener('pointermove', move);
+    node.addEventListener('lostpointercapture', () => { node.removeEventListener('pointermove', move); end(); }, { once: true });
+  });
+  node.addEventListener('dblclick', event => { event.stopPropagation(); reset(); end(); });
+  node.addEventListener('keydown', event => {
+    const distance = { x: { ArrowLeft: -16, ArrowRight: 16 }, y: { ArrowUp: -16, ArrowDown: 16 } }[axis][event.key];
+    if (!distance || event.metaKey) return;
+    event.preventDefault();
+    begin()(distance);
+    end();
+  });
 }
-let sidebarWidth = setSidebar(stored('sidebarWidth', WIDTH.normal), { save: false });
-$('splitter').addEventListener('pointerdown', event => {
-  if (event.button !== 0) return;
-  $('splitter').setPointerCapture(event.pointerId);
-  const offset = event.clientX - sidebarWidth;
-  const move = moved => { sidebarWidth = setSidebar(moved.clientX - offset, { save: false }); };
-  $('splitter').addEventListener('pointermove', move);
-  $('splitter').addEventListener('lostpointercapture', () => {
-    $('splitter').removeEventListener('pointermove', move);
-    store('sidebarWidth', sidebarWidth);
-  }, { once: true });
+const between = (min, value, max) => Math.round(Math.max(min, Math.min(max, value)));
+
+let sidebarWidth;
+function setSidebar(width) {
+  sidebarWidth = between(170, width, Math.max(170, Math.min(440, window.innerWidth * 0.4)));
+  document.documentElement.style.setProperty('--sidebar', `${sidebarWidth}px`);
+  $('splitter').setAttribute('aria-valuenow', sidebarWidth);
+}
+setSidebar(stored('sidebarWidth', 232));
+adjustable($('splitter'), {
+  begin: () => { const from = sidebarWidth; return distance => setSidebar(from + distance); },
+  end: () => store('sidebarWidth', sidebarWidth),
+  reset: () => setSidebar(232),
 });
-$('splitter').addEventListener('dblclick', () => { sidebarWidth = setSidebar(WIDTH.normal); });
-$('splitter').addEventListener('keydown', event => {
-  const target = { ArrowLeft: sidebarWidth - 16, ArrowRight: sidebarWidth + 16, Home: WIDTH.min, End: WIDTH.max }[event.key];
-  if (target === undefined) return;
-  event.preventDefault();
-  sidebarWidth = setSidebar(target);
+
+let panelHeight;
+function setPanel(height) {
+  panelHeight = between(110, height, Math.max(110, window.innerHeight * 0.6));
+  document.documentElement.style.setProperty('--activity', `${panelHeight}px`);
+  $('activitySplitter').setAttribute('aria-valuenow', panelHeight);
+}
+setPanel(stored('activityHeight', 180));
+adjustable($('activitySplitter'), {
+  axis: 'y',
+  begin: () => { const from = panelHeight; return distance => setPanel(from - distance); },
+  end: () => store('activityHeight', panelHeight),
+  reset: () => setPanel(180),
 });
+
+const COLUMNS = { mtime: 190, size: 96, kind: 96 };
+const NAME_MIN = 140, COLUMN_MIN = 56;
+let columns = { ...COLUMNS, ...stored('columns', {}) };
+// The name column takes what the others leave, and they give way when the window is narrow.
+function applyColumns() {
+  const headers = Array.from($('list').tHead.rows[0].cells).slice(1).filter(header => header.offsetParent);
+  const total = headers.reduce((sum, header) => sum + columns[header.dataset.sort], 0);
+  const scale = Math.min(1, Math.max(0, $('list').clientWidth - NAME_MIN) / (total || 1));
+  for (const header of headers) $('list').style.setProperty(`--${header.dataset.sort}`, `${Math.floor(columns[header.dataset.sort] * scale)}px`);
+}
+new ResizeObserver(() => { if (!$('list').hidden) applyColumns(); }).observe($('list'));
+for (const edge of $('list').querySelectorAll('.column-edge')) {
+  const header = edge.closest('th');
+  edge.addEventListener('click', event => event.stopPropagation());
+  adjustable(edge, {
+    begin: () => {
+      // The edge sits between two columns: one gets what the other loses.
+      const left = header.previousElementSibling, key = header.dataset.sort, leftKey = left.dataset.sort;
+      const right = header.offsetWidth, before = left.offsetWidth;
+      for (const cell of $('list').tHead.rows[0].cells) if (cell.offsetParent && cell.dataset.sort in columns) columns[cell.dataset.sort] = cell.offsetWidth;
+      return distance => {
+        const moved = between((leftKey === 'name' ? NAME_MIN : COLUMN_MIN) - before, distance, right - COLUMN_MIN);
+        columns[key] = right - moved;
+        if (leftKey !== 'name') columns[leftKey] = before + moved;
+        edge.setAttribute('aria-valuenow', columns[key]);
+        applyColumns();
+      };
+    },
+    end: () => store('columns', columns),
+    reset: () => { columns = { ...COLUMNS }; applyColumns(); },
+  });
+}
 
 $('btnEditPath').addEventListener('click', () => showPathForm(true));
 $('btnPathCancel').addEventListener('click', () => { showPathForm(false); $('btnEditPath').focus(); });
@@ -1242,7 +1415,7 @@ $('folderForm').addEventListener('submit', async event => {
   const from = visit;
   $('btnFolderCreate').disabled = true;
   try {
-    await transport.ensureRemoteDir(config.profiles[server], target, { standalone: true });
+    await track({ sign: 'folder-new', label: t('op.newFolder', { name }), dir: view.path }, profile => transport.ensureRemoteDir(profile, target, { standalone: true }));
     $('folderDialog').close();
     if (from === visit) openFolder(target);
   } catch (error) {
@@ -1259,7 +1432,10 @@ $('btnCancel').addEventListener('click', () => {
   transport.cancel();
 });
 $('btnReveal').addEventListener('click', () => ipcRenderer.send('reveal', listed(transfers, 'done').filter(row => row.job.kind === 'download').pop().local));
-$('btnClear').addEventListener('click', () => { transfers.length = 0; $('transferList').replaceChildren(); renderTransfers(); });
+$('btnClear').addEventListener('click', () => { clearActivity(); renderTransfers(); });
+$('btnActivity').addEventListener('click', () => showPanel(!panelOpen()));
+$('btnHide').addEventListener('click', () => { showPanel(false); $('btnActivity').focus(); });
+$('btnLive').addEventListener('click', () => showLive($('liveLog').hidden));
 $('btnRetry').addEventListener('click', () => {
   const jobs = new Map();
   for (const row of transfers.filter(row => ['error', 'cancelled'].includes(row.status))) {
@@ -1298,6 +1474,7 @@ window.addEventListener('drop', event => {
 });
 window.addEventListener('beforeunload', () => { transport.cancel(); });
 
+showLive(stored('activityLive', false));
 applyLanguage();
 readConfig();
 settingsChanged = stored('lastServer', config?.defaultProfile);

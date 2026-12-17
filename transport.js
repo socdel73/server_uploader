@@ -86,8 +86,8 @@ function createTransport({ spawn = cp.spawn, ssh = '/usr/bin/ssh', rsync = '/usr
       });
     });
   }
-  function remote(profile, command, token = batch) {
-    return run(ssh, [...sshArgs(profile), `${profile.user}@${profile.host}`, command], { token });
+  function remote(profile, command, token = batch, onData) {
+    return run(ssh, [...sshArgs(profile), `${profile.user}@${profile.host}`, command], { token, onData });
   }
   // standalone: not part of the running upload, so stopping that one doesn't affect it.
   async function ensureRemoteDir(profile, value, { standalone = false } = {}) {
@@ -103,7 +103,12 @@ function createTransport({ spawn = cp.spawn, ssh = '/usr/bin/ssh', rsync = '/usr
       const lines = buffer.split('\n'); buffer = lines.pop() || '';
       for (const line of lines) {
         const m = line.trim().match(/^([\d.,]+[kKMGTPE]?B?)\s+(\d+)%\s+(\S+\/s)\s+(\d+:\d+(?::\d+)?)/);
-        if (!m) continue;
+        if (!m) {
+          // The other lines name the file being sent, apart from folders and rsync's own remarks.
+          const file = line.trim();
+          if (file && !file.endsWith('/') && !/^(sending|receiving|building|created|skipping|Transfer starting|sent \S+ bytes|total size is)/.test(file)) onProgress?.({ file });
+          continue;
+        }
         const check = line.match(/to-check=(\d+)\/(\d+)/);
         const unit = m[1].match(/[kKMGTPE]/)?.[0].toUpperCase();
         const transferredBytes = parseFloat(m[1].replace(/,/g, '')) * (unit ? 1024 ** ('KMGTPE'.indexOf(unit) + 1) : 1);
@@ -123,7 +128,8 @@ function createTransport({ spawn = cp.spawn, ssh = '/usr/bin/ssh', rsync = '/usr
   // openrsync counts up and the older Apple rsync counts down: wait for two values to tell.
   function folderProgress(onProgress) {
     let last = null, up = null;
-    return ({ speed, check }) => {
+    return ({ file, speed, check }) => {
+      if (file) return onProgress?.({ file });
       let percent = null;
       if (check?.total) {
         if (last !== null && check.index !== last) up = check.index > last;
@@ -191,12 +197,23 @@ function createTransport({ spawn = cp.spawn, ssh = '/usr/bin/ssh', rsync = '/usr
   const rename = (profile, dir, name, newName) => relocate(profile, dir, dir, [[name, newName]]);
   const move = (profile, dir, names, toDir) => relocate(profile, dir, toDir, names.map(name => [name, name]));
   // Deletes for good. A link is removed without touching what it points to.
-  async function remove(profile, dir, names) {
+  async function remove(profile, dir, names, onFile) {
     const target = editablePath(dir);
     names.forEach(entryName);
     for (let start = 0; start < names.length; start += 100) {
       const list = names.slice(start, start + 100).map(quote).join(' ');
-      await remote(profile, `D=${quote(target)}; for n in ${list}; do if [ ! -e "$D/$n" ] && [ ! -L "$D/$n" ]; then printf 'NOT_FOUND:%s\\n' "$n" >&2; exit 6; fi; rm -rf -- "$D/$n" || exit 5; done`, null);
+      let buffer = '';
+      const onData = text => {
+        buffer += text;
+        const lines = buffer.split('\n'); buffer = lines.pop();
+        for (const line of lines) {
+          // Linux writes: removed '/path'. macOS and BSD write the path alone.
+          const file = line.replace(/^removed (?:directory )?(['"])(.*)\1$/, '$2').replaceAll(`'\\''`, `'`);
+          if (file.startsWith(`${target}/`)) onFile?.(file.slice(target.length + 1));
+        }
+      };
+      // Some small systems have no rm -v: try it first on a name that doesn't exist.
+      await remote(profile, `export LC_ALL=C; D=${quote(target)}; o=-rfv; rm $o -- "$D/.server-uploader-none-$$" >/dev/null 2>&1 || o=-rf; for n in ${list}; do if [ ! -e "$D/$n" ] && [ ! -L "$D/$n" ]; then printf 'NOT_FOUND:%s\\n' "$n" >&2; exit 6; fi; rm $o -- "$D/$n" || exit 5; done`, null, onData);
     }
   }
   async function runPool(items, limit, worker) {

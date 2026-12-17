@@ -15,7 +15,9 @@ It is designed as a practical local utility for people who want a simple UI for 
 - Warning before anything on the server is replaced
 - Parallel uploads with a queue, progress, stop and retry
 - Connection errors explained, with the next step to fix them
-- Transfer history stored locally
+- Activity panel, shown or hidden at will, with every action in real time and an optional live log
+- Resizable sidebar, columns and activity panel
+- History of transfers and server changes stored locally
 - Catalan, Spanish and English; light and dark appearance
 
 ## Requirements
