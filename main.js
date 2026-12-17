@@ -61,7 +61,7 @@ ipcMain.handle('import-config', async event => {
 
 ipcMain.handle('save-config', (_event, config) => save(config));
 
-ipcMain.handle('pick-key', async event => {
+ipcMain.handle('pick-ssh-file', async event => {
   const folder = path.join(os.homedir(), '.ssh');
   const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
     defaultPath: fs.existsSync(folder) ? folder : os.homedir(),

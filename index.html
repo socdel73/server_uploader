@@ -16,6 +16,8 @@
       <symbol id="i-down" viewBox="0 0 20 20"><path d="M10 4v12M5 11l5 5 5-5" /></symbol>
       <symbol id="i-back" viewBox="0 0 20 20"><path d="M12 4l-6 6 6 6" /></symbol>
       <symbol id="i-forward" viewBox="0 0 20 20"><path d="M8 4l6 6-6 6" /></symbol>
+      <symbol id="i-connect" viewBox="0 0 20 20"><path d="M10 2.5v7M6 5a6.5 6.5 0 1 0 8 0" /></symbol>
+      <symbol id="i-eject" viewBox="0 0 20 20"><path d="M10 4.5l6 7H4zM4 15.5h12" /></symbol>
     </svg>
 
     <nav class="sidebar" aria-labelledby="serversTitle">
@@ -127,9 +129,15 @@
               <label><span data-i18n="settings.key"></span><input name="identityFile" type="text" spellcheck="false" autocomplete="off" placeholder="~/.ssh/id_ed25519" /></label>
               <button type="button" id="btnPickKey" class="button" data-i18n="settings.pickKey"></button>
             </div>
-            <label><span data-i18n="settings.start"></span><input name="remoteDirDefault" type="text" spellcheck="false" autocomplete="off" placeholder="/srv/www/client" /></label>
+            <label><span data-i18n="settings.start"></span><input name="remoteDirDefault" type="text" spellcheck="false" autocomplete="off" aria-describedby="startHint" data-i18n-placeholder="settings.startEmpty" /></label>
+            <p id="startHint" class="hint" data-i18n="settings.startHint"></p>
             <label><span data-i18n="settings.folders"></span><textarea name="remoteRoots" rows="3" spellcheck="false" placeholder="/srv/www"></textarea></label>
-            <details><summary data-i18n="settings.advanced"></summary><label><span data-i18n="settings.knownHosts"></span><input name="knownHosts" type="text" spellcheck="false" autocomplete="off" placeholder="~/.ssh/known_hosts" /></label></details>
+            <details><summary data-i18n="settings.advanced"></summary>
+              <div class="pair">
+                <label><span data-i18n="settings.knownHosts"></span><input name="knownHosts" type="text" spellcheck="false" autocomplete="off" placeholder="~/.ssh/known_hosts" /></label>
+                <button type="button" id="btnPickKnownHosts" class="button" data-i18n="settings.pickKey"></button>
+              </div>
+            </details>
             <div class="dialog-actions">
               <button type="button" id="btnServerDelete" class="link" data-i18n="settings.delete"></button>
               <button type="button" id="btnServerTest" class="button" data-i18n="settings.test"></button>

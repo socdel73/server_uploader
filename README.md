@@ -99,7 +99,7 @@ Per profile:
 - `identityFile`: local private key path
 - `knownHosts`: optional known hosts path
 - `remoteRoots`: folders shown in the sidebar for that profile
-- `remoteDirDefault`: optional default destination path
+- `remoteDirDefault`: optional folder to open when the app starts. Without it: the last one used, the first in the sidebar or the user's home on the server
 
 ## Usage
 
@@ -109,6 +109,8 @@ Per profile:
 4. Select entries to download, rename, move or delete them, with the buttons, the right click or the keyboard.
 
 Keyboard, as in the Finder: Return renames, ⌘↓ opens, ⌘↑ goes up, ⌘[ and ⌘] go back and forward, ⌘A selects all, ⌘⌫ deletes and ⌘R refreshes.
+
+The button next to each server connects or disconnects it. Each operation opens its own SSH connection; disconnecting stops the running transfers and the app does not contact that server again until you connect it.
 
 Deleting is permanent: there is no trash on the server. Nothing is renamed, moved or deleted inside system folders such as `/etc` or `/usr`. Hidden files are not shown.
 

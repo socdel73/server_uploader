@@ -159,6 +159,8 @@ function createTransport({ spawn = cp.spawn, ssh = '/usr/bin/ssh', rsync = '/usr
     }
     return { path: target, missing: false, entries: entries.slice(0, ENTRY_LIMIT), truncated: entries.length > ENTRY_LIMIT };
   }
+  // Where the server puts this user on logging in.
+  const homeFolder = async profile => remotePath(await remote(profile, 'cd && pwd -P', null));
   const test = profile => remote(profile, 'exit 0', null);
   // Which of these names are already in the folder.
   async function existing(profile, value, names) {
@@ -210,6 +212,6 @@ function createTransport({ spawn = cp.spawn, ssh = '/usr/bin/ssh', rsync = '/usr
     }));
     return results;
   }
-  return { beginBatch, endBatch, cancel, runPool, uploadFile, uploadFolder, download, ensureRemoteDir, browse, existing, test, rename, move, remove };
+  return { beginBatch, endBatch, cancel, runPool, uploadFile, uploadFolder, download, ensureRemoteDir, browse, existing, test, homeFolder, rename, move, remove };
 }
 module.exports = { createTransport, quote, remotePath, sshArgs, SYSTEM_FOLDERS };

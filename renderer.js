@@ -18,6 +18,8 @@ let server = null; // name of the open profile
 let view = { state: 'none' }; // none | loading | ready | error
 let visit = 0; // discards answers from folders already left
 const connection = {}; // profile name -> connecting | ok | error
+const sessions = {}; // profile name -> number, changes on disconnecting
+const lastSeen = {}; // profile name -> folder open in this session
 const fresh = new Map(); // server + folder -> names uploaded in this session
 
 const transfers = []; // every row in the panel
@@ -88,23 +90,67 @@ function savePlaces(name, places) {
 
 /* Server sidebar */
 
+const isOff = name => stored('disconnected', []).includes(name);
+function setOff(name, off) {
+  const others = stored('disconnected', []).filter(item => item !== name);
+  store('disconnected', off ? [...others, name] : others);
+}
+
 function renderServers() {
+  const focused = $('servers').contains(document.activeElement) ? document.activeElement.dataset.key : null;
   $('serversTitle').hidden = !server;
   $('servers').replaceChildren(...(config ? Object.keys(config.profiles) : []).map(name => {
-    const state = connection[name];
-    const item = el('li', {}, el('button', {
-      type: 'button', className: 'server', 'data-state': state || 'idle', onclick: () => openServer(name),
-      'aria-expanded': String(name === server),
-    }, name, el('small', {}, state ? t(`servers.${state}`) : config.profiles[name].host)));
+    const state = connection[name] || (isOff(name) ? 'off' : 'idle');
+    const linked = state === 'ok' || state === 'connecting';
+    const label = t(linked ? 'servers.disconnect' : 'servers.connect', { name });
+    const item = el('li', {}, el('div', { className: 'server-row', 'data-state': state },
+      el('button', {
+        type: 'button', className: 'server', 'data-key': `open ${name}`, onclick: () => openServer(name), 'aria-expanded': String(name === server),
+      }, name, el('small', {}, state === 'idle' ? config.profiles[name].host : t(`servers.${state}`))),
+      el('button', {
+        type: 'button', className: 'server-link', 'data-key': `link ${name}`, title: label, 'aria-label': label,
+        onclick: () => (linked ? disconnect(name) : openServer(name)),
+      }, icon(linked ? 'eject' : 'connect'))));
     if (name === server) {
       const places = placesOf(name);
       if (places.length) item.append(el('ul', { className: 'places' }, ...places.map(place => el('li', {}, dropFolder(el('button', {
-        type: 'button', className: 'place', title: place, 'aria-current': place === view.path ? 'true' : null,
+        type: 'button', className: 'place', 'data-key': `place ${place}`, title: place, 'aria-current': place === view.path ? 'true' : null,
         onclick: () => openFolder(place),
       }, el('bdi', {}, place)), place)))));
     }
     return item;
   }));
+  if (focused) Array.from($('servers').querySelectorAll('[data-key]')).find(node => node.dataset.key === focused)?.focus();
+}
+
+// Every operation opens its own SSH connection, so this means: stop what is
+// running with the server and don't contact it again until asked.
+async function disconnect(name) {
+  if (busy(name)) {
+    if (!await confirm({ title: t('disconnect.title', { name }), body: t('disconnect.body'), names: [], action: t('disconnect.action') })) return;
+    for (const job of queue.filter(item => item.server === name)) {
+      queue.splice(queue.indexOf(job), 1);
+      for (const row of job.rows) setRow(row, 'cancelled');
+    }
+    if (running?.server === name) transport.cancel();
+  }
+  sessions[name] = (sessions[name] ?? 0) + 1;
+  delete connection[name];
+  setOff(name, true);
+  if (server === name) showOff(name); else renderServers();
+  announce(t('servers.off'));
+}
+
+function showOff(name) {
+  server = name;
+  visit++;
+  back = [];
+  forward = [];
+  selection.clear();
+  notice = null;
+  view = { state: 'off' };
+  showPathForm(false);
+  render();
 }
 
 /* Folder view */
@@ -144,7 +190,8 @@ function renderHead() {
   const open = Boolean(server);
   $('folderHead').hidden = !open;
   if (!open) return;
-  $('folderTitle').textContent = view.path ? folderName(view.path) : t('path.none');
+  $('navLine').classList.toggle('off', view.state === 'off');
+  $('folderTitle').textContent = view.path ? folderName(view.path) : view.state === 'off' ? server : t('path.none');
   $('btnChoose').disabled = !canUpload();
   $('btnNewFolder').disabled = !canUpload();
   $('btnBack').disabled = !back.length;
@@ -194,7 +241,8 @@ function renderContent() {
         el('button', { type: 'button', className: 'button', onclick: pickSshHosts }, t('settings.importSsh'))));
     welcome.classList.add('welcome');
     showState(welcome);
-  } else if (view.state === 'none') showState(message(t('path.none'), t('path.noneBody')));
+  } else if (view.state === 'off') showState(message(t('servers.off'), t('disconnect.off'), el('button', { type: 'button', className: 'button', onclick: () => openServer(server) }, t('disconnect.connect'))));
+  else if (view.state === 'none') showState(message(t('path.none'), t('path.noneBody')));
   else if (view.state === 'loading') showState(el('p', { className: 'note' }, t('folder.loading')));
   else if (view.state === 'error') showState(errorMessage(view.error));
   else if (view.listing.missing) showState(message(t('folder.missing'), t('folder.missingBody')));
@@ -511,8 +559,10 @@ function render() {
 async function openFolder(value, { refresh = false, travel = false } = {}) {
   const current = ++visit;
   const name = server;
+  const session = sessions[name];
   const hadFocus = $('content').contains(document.activeElement) || $('crumbs').contains(document.activeElement);
   if (!refresh) {
+    setOff(name, false);
     showPathForm(false);
     if (!travel && view.path && view.path !== value) { back.push(view.path); forward = []; }
     selection.clear();
@@ -523,16 +573,30 @@ async function openFolder(value, { refresh = false, travel = false } = {}) {
     if (hadFocus) $('folderTitle').focus();
   }
   try {
+    // Without a folder to start from, use the user's own on the server.
+    if (value === null) {
+      value = await transport.homeFolder(config.profiles[name]);
+      if (current === visit) view.path = value;
+    }
     const listing = await transport.browse(config.profiles[name], value);
+    if (session !== sessions[name]) return;
     connection[name] = 'ok';
     if (current !== visit) return renderServers();
     view = { state: 'ready', path: listing.path, listing };
+    lastSeen[name] = listing.path;
     store('lastFolder', { ...stored('lastFolder', {}), [name]: listing.path });
   } catch (error) {
+    if (session !== sessions[name]) return;
     const kind = errorKind(error);
-    if (['hostKey', 'hostChanged', 'auth', 'network'].includes(kind)) connection[name] = 'error';
-    else if (connection[name] === 'connecting') delete connection[name];
+    const unreachable = ['hostKey', 'hostChanged', 'auth', 'network'].includes(kind);
+    // Any other problem is about the folder: the server did answer.
+    connection[name] = unreachable ? 'error' : 'ok';
     if (current !== visit) return renderServers();
+    if (value === null && !unreachable) {
+      view = { state: 'none' };
+      render();
+      return showPathForm(true);
+    }
     view = { state: 'error', path: value, error };
   }
   // A refresh must not throw away a name being typed.
@@ -569,12 +633,8 @@ function openServer(name) {
   view = { state: 'none' };
   store('lastServer', name);
   const profile = config.profiles[name];
-  const start = stored('lastFolder', {})[name] || profile.remoteDirDefault || config.remoteDirDefault || placesOf(name)[0];
-  if (start) return openFolder(start);
-  visit++;
-  selection.clear();
-  render();
-  showPathForm(true);
+  // The starting folder chosen in Settings wins over the last one used, except within this session.
+  openFolder(lastSeen[name] || profile.remoteDirDefault || stored('lastFolder', {})[name] || config.remoteDirDefault || placesOf(name)[0] || null);
 }
 
 function showPathForm(show) {
@@ -611,6 +671,7 @@ async function upload(paths) {
     visit++;
     return render();
   }
+  if (isOff(job.server)) return; // disconnected while the question was open
   enqueue(job);
 }
 
@@ -859,7 +920,10 @@ function forget(name, newName = null) {
   delete places[name];
   store('remoteRootsByProfile', places);
   delete connection[name];
+  delete lastSeen[name];
   if (newName === null) return;
+  if (isOff(name)) setOff(newName, true);
+  setOff(name, false);
   const folders = stored('lastFolder', {});
   if (folders[name]) folders[newName] = folders[name];
   delete folders[name];
@@ -878,6 +942,7 @@ async function deleteServer() {
   const folders = stored('lastFolder', {});
   delete folders[name];
   store('lastFolder', folders);
+  setOff(name, false);
   if (server === name) server = null;
   settingsChanged = true;
   editing = null;
@@ -954,7 +1019,7 @@ function applySettings() {
   const names = Object.keys(config?.profiles ?? {});
   const wanted = [settingsChanged, server, stored('lastServer')].find(name => names.includes(name)) || names[0];
   settingsChanged = null;
-  if (wanted) return openServer(wanted);
+  if (wanted) return isOff(wanted) ? showOff(wanted) : openServer(wanted);
   server = null;
   visit++;
   view = { state: 'none' };
@@ -995,6 +1060,7 @@ function applyLanguage() {
   $('language').value = language;
   for (const node of document.querySelectorAll('[data-i18n]')) node.textContent = t(node.dataset.i18n);
   for (const node of document.querySelectorAll('[data-i18n-title]')) node.title = t(node.dataset.i18nTitle);
+  for (const node of document.querySelectorAll('[data-i18n-placeholder]')) node.placeholder = t(node.dataset.i18nPlaceholder);
   for (const node of document.querySelectorAll('[data-i18n-description]')) node.setAttribute('aria-description', t(node.dataset.i18nDescription));
   for (const node of document.querySelectorAll('[data-i18n-label]')) node.setAttribute('aria-label', t(node.dataset.i18nLabel));
   for (const row of transfers) if (row.status !== 'uploading') setRow(row, row.status, { error: row.error });
@@ -1020,10 +1086,12 @@ $('btnImportSsh').addEventListener('click', pickSshHosts);
 $('serverForm').addEventListener('submit', event => { event.preventDefault(); saveServer(); });
 $('btnServerTest').addEventListener('click', testServer);
 $('btnServerDelete').addEventListener('click', deleteServer);
-$('btnPickKey').addEventListener('click', async () => {
-  const file = await ipcRenderer.invoke('pick-key');
-  if (file) field('identityFile').value = file.startsWith(`${os.homedir()}/`) ? `~${file.slice(os.homedir().length)}` : file;
-});
+for (const [button, name] of [['btnPickKey', 'identityFile'], ['btnPickKnownHosts', 'knownHosts']]) {
+  $(button).addEventListener('click', async () => {
+    const file = await ipcRenderer.invoke('pick-ssh-file');
+    if (file) field(name).value = file.startsWith(`${os.homedir()}/`) ? `~${file.slice(os.homedir().length)}` : file;
+  });
+}
 $('btnHistory').addEventListener('click', openHistory);
 $('btnLogsFolder').addEventListener('click', () => ipcRenderer.invoke('open-logs-folder'));
 

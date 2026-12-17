@@ -108,6 +108,11 @@ test('browse lists one level and existing finds only names already there', async
   await assert.rejects(transport.browse(profile, '/etc'), { code: 'PROTECTED_PATH' });
 });
 
+test('the starting folder falls back to the one the server gives the user', async t => {
+  const { transport } = fixture(t);
+  assert.equal(await transport.homeFolder(profile), fs.realpathSync(os.homedir()));
+});
+
 test('folder progress follows the file list whichever way rsync counts', async () => {
   for (const order of [[1, 2, 3], [3, 2, 1]]) {
     const { EventEmitter } = require('node:events');

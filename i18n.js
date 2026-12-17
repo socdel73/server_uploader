@@ -173,6 +173,16 @@ const ca = {
   'settings.sshAdd': 'Afegeix els triats',
   'error.auth.body': 'Revisa l’usuari i la clau SSH a Configuració. Si la clau té contrasenya, afegeix-la abans amb ssh-add.',
   'error.network.body': 'Comprova la connexió a internet, i l’adreça i el port a Configuració.',
+  'servers.off': 'Desconnectat',
+  'servers.connect': 'Connecta {name}',
+  'servers.disconnect': 'Desconnecta {name}',
+  'disconnect.title': 'Vols desconnectar «{name}»?',
+  'disconnect.body': 'Hi ha transferències en marxa amb aquest servidor i s’aturaran.',
+  'disconnect.action': 'Atura i desconnecta',
+  'disconnect.off': 'L’app no contactarà amb aquest servidor fins que el tornis a connectar.',
+  'disconnect.connect': 'Connecta',
+  'settings.startEmpty': 'La carpeta personal de l’usuari',
+  'settings.startHint': 'La que s’obre en engegar l’app. Si és buida: l’última que vas fer servir, la primera del lateral o la personal de l’usuari. Els permisos de cada carpeta els decideix el servidor.',
 };
 
 const es = {
@@ -349,6 +359,16 @@ const es = {
   'settings.sshAdd': 'Añadir los elegidos',
   'error.auth.body': 'Revisa el usuario y la clave SSH en Configuración. Si la clave tiene contraseña, añádela antes con ssh-add.',
   'error.network.body': 'Comprueba la conexión a internet, y la dirección y el puerto en Configuración.',
+  'servers.off': 'Desconectado',
+  'servers.connect': 'Conectar {name}',
+  'servers.disconnect': 'Desconectar {name}',
+  'disconnect.title': '¿Quieres desconectar «{name}»?',
+  'disconnect.body': 'Hay transferencias en marcha con este servidor y se detendrán.',
+  'disconnect.action': 'Detener y desconectar',
+  'disconnect.off': 'La app no contactará con este servidor hasta que lo vuelvas a conectar.',
+  'disconnect.connect': 'Conectar',
+  'settings.startEmpty': 'La carpeta personal del usuario',
+  'settings.startHint': 'La que se abre al iniciar la app. Si está vacía: la última que usaste, la primera del lateral o la personal del usuario. Los permisos de cada carpeta los decide el servidor.',
 };
 
 const en = {
@@ -525,6 +545,16 @@ const en = {
   'settings.sshAdd': 'Add selected',
   'error.auth.body': 'Check the user and SSH key in Settings. If the key has a passphrase, add it first with ssh-add.',
   'error.network.body': 'Check your internet connection, and the address and port in Settings.',
+  'servers.off': 'Disconnected',
+  'servers.connect': 'Connect {name}',
+  'servers.disconnect': 'Disconnect {name}',
+  'disconnect.title': 'Disconnect “{name}”?',
+  'disconnect.body': 'Transfers with this server are running and will stop.',
+  'disconnect.action': 'Stop and disconnect',
+  'disconnect.off': 'The app won’t contact this server until you connect it again.',
+  'disconnect.connect': 'Connect',
+  'settings.startEmpty': 'The user’s home folder',
+  'settings.startHint': 'The one that opens when the app starts. If empty: the last one you used, the first in the sidebar or the user’s home folder. The server decides the permissions of each folder.',
 };
 
 const LANGUAGES = { ca, es, en };
