@@ -7,11 +7,15 @@ It is designed as a practical local utility for people who want a simple UI for 
 ## Features
 
 - Browse server folders and drop files or folders to upload them there
+- List with name, date, size and kind, sortable by any column
+- Rename, move and delete on the server; renaming and moving can be undone and never replace anything
+- Download files and folders, keeping what is already on the Mac
+- Settings to add servers by hand, from a `config.json` or from `~/.ssh/config`, with a connection test
 - Multiple SSH profiles, each with its own folders in the sidebar
 - Warning before anything on the server is replaced
 - Parallel uploads with a queue, progress, stop and retry
 - Connection errors explained, with the next step to fix them
-- Upload history stored locally
+- Transfer history stored locally
 - Catalan, Spanish and English; light and dark appearance
 
 ## Requirements
@@ -32,7 +36,7 @@ npm start
 
 ## Configuration
 
-Copy the example config and adapt it to your own servers:
+Add your servers in Settings. They can also be written by hand: copy the example config and adapt it.
 
 ```bash
 mkdir -p ~/.config/server_uploader
@@ -78,7 +82,7 @@ The app reads configuration from:
 }
 ```
 
-You can also import an existing `config.json` from the app. Any previous config is backed up first.
+Importing a `config.json` adds its servers to the current ones. The previous file is kept as `config.json.backup`.
 
 ## Config fields
 
@@ -102,6 +106,11 @@ Per profile:
 1. Choose a server. The app connects and opens the last folder you used.
 2. Open the destination folder, type its path, or create a new one.
 3. Drop files and folders on the window, or pick them with the yellow button.
+4. Select entries to download, rename, move or delete them, with the buttons, the right click or the keyboard.
+
+Keyboard, as in the Finder: Return renames, ⌘↓ opens, ⌘↑ goes up, ⌘[ and ⌘] go back and forward, ⌘A selects all, ⌘⌫ deletes and ⌘R refreshes.
+
+Deleting is permanent: there is no trash on the server. Nothing is renamed, moved or deleted inside system folders such as `/etc` or `/usr`. Hidden files are not shown.
 
 ## Notes
 

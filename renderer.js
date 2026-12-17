@@ -2,12 +2,12 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { ipcRenderer, webUtils } = require('electron');
-const { createTransport, remotePath, quote } = require('./transport');
+const { createTransport, remotePath, quote, sshArgs, SYSTEM_FOLDERS } = require('./transport');
+const { CONFIG_DIR, CONFIG_PATH, check, sshHosts } = require('./config');
 const { LANGUAGES, translate, errorKind } = require('./i18n');
 
 const MAX_PARALLEL = 3;
-const CONFIG_PATH = path.join(os.homedir(), '.config', 'server_uploader', 'config.json');
-const LOGS_DIR = path.join(os.homedir(), '.config', 'server_uploader', 'logs');
+const LOGS_DIR = path.join(CONFIG_DIR, 'logs');
 
 const $ = id => document.getElementById(id);
 const transport = createTransport();
@@ -68,7 +68,6 @@ const canUpload = () => view.state === 'ready';
 
 /* Folders kept in the sidebar */
 
-const SYSTEM_FOLDERS = /^\/(boot|dev|etc|lib|lib64|proc|root|run|sbin|sys|tmp|usr|var\/(lib|log|run|spool))(\/|$)/;
 function cleanPlaces(list) {
   const places = [];
   for (const item of Array.isArray(list) ? list : []) {
@@ -90,8 +89,7 @@ function savePlaces(name, places) {
 /* Server sidebar */
 
 function renderServers() {
-  $('serversTitle').hidden = !config;
-  $('btnImport').hidden = !config;
+  $('serversTitle').hidden = !server;
   $('servers').replaceChildren(...(config ? Object.keys(config.profiles) : []).map(name => {
     const state = connection[name];
     const item = el('li', {}, el('button', {
@@ -100,16 +98,47 @@ function renderServers() {
     }, name, el('small', {}, state ? t(`servers.${state}`) : config.profiles[name].host)));
     if (name === server) {
       const places = placesOf(name);
-      if (places.length) item.append(el('ul', { className: 'places' }, ...places.map(place => el('li', {}, el('button', {
+      if (places.length) item.append(el('ul', { className: 'places' }, ...places.map(place => el('li', {}, dropFolder(el('button', {
         type: 'button', className: 'place', title: place, 'aria-current': place === view.path ? 'true' : null,
         onclick: () => openFolder(place),
-      }, el('bdi', {}, place))))));
+      }, el('bdi', {}, place)), place)))));
     }
     return item;
   }));
 }
 
 /* Folder view */
+
+function renderCrumbs() {
+  const list = $('crumbs');
+  list.replaceChildren();
+  if (!view.path) return;
+  // Start at the sidebar folder that contains this one: above it there is rarely anything to do.
+  const base = placesOf(server).filter(place => `${view.path}/`.startsWith(`${place}/`)).sort((a, b) => a.length - b.length)[0];
+  const steps = base ? [{ label: base.length > 32 ? `…/${base.split('/').slice(-2).join('/')}` : base, path: base }] : [];
+  let walked = base || '';
+  for (const part of view.path.slice(walked.length).split('/').filter(Boolean)) {
+    walked += `/${part}`;
+    try { steps.push({ label: steps.length ? part : walked, path: remotePath(walked) }); } catch { /* can't be opened */ }
+  }
+  const button = step => dropFolder(el('button', {
+    type: 'button', title: step.path, 'aria-current': step.path === view.path ? 'page' : null,
+    onclick: () => openFolder(step.path),
+  }, step.label), step.path);
+  // Fold the steps after the first one until the trail fits.
+  for (let folded = 0; folded <= Math.max(0, steps.length - 2); folded++) {
+    const menu = el('ul', { id: 'crumbMenu', popover: 'auto' }, ...steps.slice(1, 1 + folded).map(step => el('li', {}, button(step))));
+    list.replaceChildren(...steps.flatMap((step, index) => {
+      if (index === 1 && folded) return [el('li', {}, el('button', { type: 'button', popovertarget: 'crumbMenu', 'aria-label': t('path.more') }, '…'), menu)];
+      return index > 0 && index <= folded ? [] : [el('li', {}, button(step))];
+    }));
+    if (list.scrollWidth <= list.clientWidth) break;
+  }
+}
+
+function parentOf(dir) {
+  try { return remotePath(dir.slice(0, dir.lastIndexOf('/'))); } catch { return null; }
+}
 
 function renderHead() {
   const open = Boolean(server);
@@ -118,20 +147,10 @@ function renderHead() {
   $('folderTitle').textContent = view.path ? folderName(view.path) : t('path.none');
   $('btnChoose').disabled = !canUpload();
   $('btnNewFolder').disabled = !canUpload();
-
-  const crumbs = $('crumbs');
-  crumbs.replaceChildren();
-  if (view.path) {
-    let walked = '';
-    const parts = view.path.split('/').filter(Boolean);
-    parts.forEach((part, index) => {
-      walked += `/${part}`;
-      const target = walked;
-      let reachable = index < parts.length - 1;
-      try { remotePath(target); } catch { reachable = false; }
-      crumbs.append('/', reachable ? el('button', { type: 'button', onclick: () => openFolder(target) }, part) : part);
-    });
-  }
+  $('btnBack').disabled = !back.length;
+  $('btnForward').disabled = !forward.length;
+  $('btnUp').disabled = !view.path || !parentOf(view.path);
+  renderCrumbs();
   const pinned = view.path && placesOf(server).includes(view.path);
   $('btnPin').hidden = !view.path || view.state === 'error' || SYSTEM_FOLDERS.test(view.path);
   $('btnPin').textContent = t(pinned ? 'path.unpin' : 'path.pin');
@@ -141,14 +160,17 @@ function message(title, body, ...extra) {
   return el('div', { className: 'state' }, el('h2', {}, title), body && el('p', {}, body), ...extra);
 }
 
+// Run once in Terminal, it asks to accept the server's key.
+function hostCommand(profile) {
+  const known = profile.knownHosts ? ` -o UserKnownHostsFile=${quote(`"${profile.knownHosts.replace(/^~(?=\/)/, os.homedir())}"`)}` : '';
+  return `ssh -p ${Number(profile.port ?? 22)}${known} ${profile.user}@${profile.host}`;
+}
+
 function errorMessage(error) {
   const kind = errorKind(error);
   const profile = config.profiles[server];
   const extra = [];
-  if (kind === 'hostKey') {
-    const known = profile.knownHosts ? ` -o UserKnownHostsFile=${quote(`"${profile.knownHosts.replace(/^~(?=\/)/, os.homedir())}"`)}` : '';
-    extra.push(el('code', {}, `ssh -p ${Number(profile.port ?? 22)}${known} ${profile.user}@${profile.host}`));
-  }
+  if (kind === 'hostKey') extra.push(el('code', {}, hostCommand(profile)));
   if (!['badPath', 'protected', 'notDir'].includes(kind)) {
     extra.push(el('button', { type: 'button', className: 'button', onclick: () => openFolder(view.path) }, t('error.retry')));
     extra.push(el('details', {}, el('summary', {}, t('error.details')), el('pre', {}, String(error.message || error))));
@@ -156,34 +178,329 @@ function errorMessage(error) {
   return message(t(`error.${kind}.title`), t(`error.${kind}.body`), ...extra);
 }
 
+function showState(...nodes) {
+  $('list').hidden = true;
+  $('listNote').hidden = true;
+  $('state').replaceChildren(...nodes);
+}
+
 function renderContent() {
-  const content = $('content');
   if (!server) {
     const bad = Boolean(configError);
     const welcome = message(t(bad ? 'welcome.badTitle' : 'welcome.title'), t(bad ? 'welcome.badBody' : 'welcome.body'),
-      el('button', { type: 'button', className: 'button primary', onclick: importConfig }, t('servers.import')));
+      el('div', { className: 'welcome-actions' },
+        el('button', { type: 'button', className: 'button primary', onclick: () => { openSettings(); editServer(''); } }, t('settings.add')),
+        el('button', { type: 'button', className: 'button', onclick: importFile }, t('settings.importFile')),
+        el('button', { type: 'button', className: 'button', onclick: pickSshHosts }, t('settings.importSsh'))));
     welcome.classList.add('welcome');
-    content.replaceChildren(welcome);
-    return;
-  }
-  if (view.state === 'none') return content.replaceChildren(message(t('path.none'), t('path.noneBody')));
-  if (view.state === 'loading') return content.replaceChildren(el('p', { className: 'entries-note' }, t('folder.loading')));
-  if (view.state === 'error') return content.replaceChildren(errorMessage(view.error));
-
-  const { listing } = view;
-  if (listing.missing) return content.replaceChildren(message(t('folder.missing'), t('folder.missingBody')));
-  if (!listing.dirs.length && !listing.files.length) return content.replaceChildren(message(t('folder.empty'), t('folder.emptyBody')));
-
-  const uploaded = fresh.get(freshKey(server, view.path));
-  const badge = name => uploaded?.has(name) ? el('em', {}, t('folder.fresh')) : null;
-  content.replaceChildren(
-    el('ul', { className: 'entries' },
-      ...listing.dirs.map(name => el('li', {}, el('button', { type: 'button', onclick: () => openFolder(join(view.path, name)) }, icon('folder'), el('span', { title: name }, name), badge(name)))),
-      ...listing.files.map(name => el('li', {}, el('div', { className: 'file' }, icon('file'), el('span', { title: name }, name), badge(name))))),
-    listing.truncated ? el('p', { className: 'entries-note' }, t('folder.truncated', { count: listing.files.length })) : '',
-    el('p', { className: 'entries-note' }, t('folder.hint')),
-  );
+    showState(welcome);
+  } else if (view.state === 'none') showState(message(t('path.none'), t('path.noneBody')));
+  else if (view.state === 'loading') showState(el('p', { className: 'note' }, t('folder.loading')));
+  else if (view.state === 'error') showState(errorMessage(view.error));
+  else if (view.listing.missing) showState(message(t('folder.missing'), t('folder.missingBody')));
+  else if (!view.listing.entries.length) showState(message(t('folder.empty'), t('folder.emptyBody')));
+  else renderList();
+  renderStatus();
 }
+
+/* File list */
+
+const rows = new Map(); // name -> table row
+const selection = new Set();
+let cursor = null; // row that has the keyboard
+let anchor = null; // where a Shift selection starts
+let notice = null; // { text, error, undo } about the last change
+let dragged = null; // entries being dragged inside the window
+let working = false; // a change on the server is in progress
+
+const sort = { key: 'name', descending: false, ...stored('sort', {}) };
+const entryOf = name => view.listing.entries.find(entry => entry.name === name);
+const visibleNames = () => Array.from($('listBody').rows, row => row.dataset.name);
+
+function formatSize(bytes) {
+  if (bytes === null) return '–';
+  const units = ['byte', 'kilobyte', 'megabyte', 'gigabyte', 'terabyte'];
+  let value = bytes, unit = 0;
+  while (value >= 999.5 && unit < units.length - 1) { value /= 1000; unit++; }
+  return new Intl.NumberFormat(language, { style: 'unit', unit: units[unit], unitDisplay: unit ? 'short' : 'long', maximumFractionDigits: unit > 1 && value < 100 ? 1 : 0 }).format(value);
+}
+function kindOf(entry) {
+  if (entry.dir) return t('kind.folder');
+  const extension = path.extname(entry.name).slice(1);
+  return extension ? extension.toUpperCase() : t('kind.file');
+}
+
+function sortedEntries() {
+  const collator = new Intl.Collator(language, { numeric: true, sensitivity: 'base' });
+  const compare = {
+    name: () => 0,
+    mtime: (a, b) => a.mtime - b.mtime,
+    size: (a, b) => (a.size ?? 0) - (b.size ?? 0),
+    kind: (a, b) => collator.compare(kindOf(a), kindOf(b)),
+  }[sort.key];
+  const factor = sort.descending ? -1 : 1;
+  // Folders stay on top, and names settle the ties.
+  return [...view.listing.entries].sort((a, b) => b.dir - a.dir || factor * compare(a, b)
+    || (sort.key === 'name' ? factor : 1) * collator.compare(a.name, b.name));
+}
+
+function sortBy(key) {
+  // Newest and largest first, as in the Finder.
+  if (sort.key === key) sort.descending = !sort.descending;
+  else Object.assign(sort, { key, descending: key === 'mtime' || key === 'size' });
+  store('sort', sort);
+  $('listBody').append(...sortedEntries().map(entry => rows.get(entry.name)));
+  renderSort();
+  announce(t(sort.descending ? 'list.sortedDown' : 'list.sortedUp', { column: t(`list.${sort.key}`) }));
+}
+function renderSort() {
+  for (const header of $('list').tHead.rows[0].cells) {
+    if (header.dataset.sort === sort.key) header.setAttribute('aria-sort', sort.descending ? 'descending' : 'ascending');
+    else header.removeAttribute('aria-sort');
+  }
+}
+
+function renderList() {
+  const uploaded = fresh.get(freshKey(server, view.path));
+  const dates = new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' });
+  rows.clear();
+  for (const entry of sortedEntries()) {
+    const row = el('tr', { 'data-name': entry.name, draggable: 'true', tabindex: '-1' },
+      el('td', {}, el('div', { className: `entry ${entry.dir ? 'folder' : 'file'}` }, icon(entry.dir ? 'folder' : 'file'),
+        el('span', { className: 'label', title: entry.name }, entry.name), uploaded?.has(entry.name) ? el('em', {}, t('folder.fresh')) : null)),
+      el('td', {}, dates.format(entry.mtime)),
+      el('td', {}, formatSize(entry.size)),
+      el('td', {}, kindOf(entry)));
+    if (entry.dir) dropFolder(row, join(view.path, entry.name));
+    rows.set(entry.name, row);
+  }
+  for (const name of selection) if (!rows.has(name)) selection.delete(name);
+  if (!rows.has(cursor)) cursor = null;
+  if (!rows.has(anchor)) anchor = null;
+  $('state').replaceChildren();
+  $('listBody').replaceChildren(...rows.values());
+  $('list').hidden = false;
+  $('listNote').hidden = false;
+  $('listNote').textContent = view.listing.truncated ? t('folder.truncated', { count: rows.size }) : t('folder.hint');
+  renderSort();
+  renderSelection();
+}
+
+function renderSelection() {
+  const stop = cursor ?? $('listBody').rows[0]?.dataset.name;
+  for (const [name, row] of rows) {
+    row.setAttribute('aria-selected', String(selection.has(name)));
+    row.tabIndex = name === stop ? 0 : -1;
+  }
+}
+
+function select(names, { focus = null, from = focus } = {}) {
+  selection.clear();
+  for (const name of names) selection.add(name);
+  if (focus !== null) cursor = focus;
+  if (from !== null) anchor = from;
+  notice = null;
+  renderSelection();
+  renderStatus();
+  if (focus !== null) rows.get(focus)?.focus();
+}
+function selectRange(to) {
+  const names = visibleNames();
+  const start = Math.max(0, names.indexOf(anchor)), end = names.indexOf(to);
+  select(names.slice(Math.min(start, end), Math.max(start, end) + 1), { focus: to, from: names[start] });
+}
+
+function renderStatus() {
+  const ready = view.state === 'ready' && (view.listing.entries.length > 0 || notice);
+  $('statusBar').hidden = !server || !ready;
+  if (!ready) return;
+  const chosen = view.listing.entries.filter(entry => selection.has(entry.name));
+  const total = view.listing.entries.length;
+  const size = chosen.some(entry => entry.dir) ? '' : `, ${formatSize(chosen.reduce((sum, entry) => sum + entry.size, 0))}`;
+  $('statusText').textContent = notice ? notice.text
+    : chosen.length ? t('list.selected', { count: chosen.length, total }) + size : t('list.total', { count: total });
+  $('statusText').classList.toggle('problem', Boolean(notice?.error));
+  $('btnUndo').hidden = !notice?.undo;
+  $('btnDownload').disabled = !chosen.length;
+  $('btnRename').disabled = working || chosen.length !== 1;
+  $('btnMove').disabled = $('btnDelete').disabled = working || !chosen.length;
+}
+
+function tell(text, { error = false, undo = null } = {}) {
+  notice = { text, error, undo };
+  renderStatus();
+  announce(text);
+}
+
+/* Changes on the server */
+
+const busy = name => [running, ...queue].some(job => job?.server === name);
+// Is something being sent to, or fetched from, these entries?
+function inUse(name, dir, names) {
+  return [running, ...queue].filter(job => job?.server === name).some(job => job.rows.some(row => names.some(item => {
+    const mine = `${join(dir, item)}/`, theirs = `${join(job.dir, row.name)}/`;
+    return mine.startsWith(theirs) || theirs.startsWith(mine);
+  })));
+}
+
+function explain(error) {
+  const kind = errorKind(error);
+  if (kind === 'exists') return t('error.exists.title', { name: error.names?.[0] ?? '' });
+  return kind === 'generic' ? `${t('error.generic.title')}: ${error.message || error}` : `${t(`error.${kind}.title`)}. ${t(`error.${kind}.body`)}`;
+}
+
+// Runs one change and reloads the folder, whatever the result: part of it may have been done.
+async function change({ dir, names, run, done, undo, keep = [] }) {
+  const name = server;
+  if (working) return false;
+  if (inUse(name, dir, names)) { tell(t('change.inUse'), { error: true }); return false; }
+  working = true;
+  renderStatus();
+  let failure = null;
+  try { await run(config.profiles[name]); } catch (error) { failure = error; }
+  working = false;
+  if (server === name && view.path === dir) {
+    await openFolder(dir, { refresh: true });
+    if (view.state === 'ready' && view.path === dir && !failure) select(keep.filter(item => rows.has(item)), { focus: keep.find(item => rows.has(item)) ?? null });
+  }
+  if (failure) tell(explain(failure), { error: true });
+  else tell(done, { undo: undo && (() => server === name && change(undo)) });
+  return !failure;
+}
+
+function renameTo(dir, from, to) {
+  const step = (a, b, undo) => ({
+    dir, names: [a], keep: [b], done: t('change.renamed', { name: b }),
+    run: profile => transport.rename(profile, dir, a, b), undo,
+  });
+  return change(step(from, to, step(to, from)));
+}
+
+function startRename() {
+  const [name] = selection;
+  const row = rows.get(name);
+  if (selection.size !== 1 || working || !row || row.querySelector('input')) return;
+  const label = row.querySelector('.label');
+  const input = el('input', { type: 'text', value: name, spellcheck: 'false', 'aria-label': t('change.newName') });
+  const dir = view.path;
+  let finished = false;
+  const finish = save => {
+    if (finished) return;
+    finished = true;
+    const value = input.value.trim();
+    input.replaceWith(label);
+    row.draggable = true;
+    if (!save || !value || value === name) return row.focus();
+    if (/[/\x00-\x1f\x7f]/.test(value) || value === '.' || value === '..') return tell(t('folder.badName'), { error: true });
+    renameTo(dir, name, value);
+  };
+  row.draggable = false; // lets the mouse select text
+  label.replaceWith(input);
+  input.focus();
+  const extension = entryOf(name).dir ? '' : path.extname(name);
+  input.setSelectionRange(0, name.length - extension.length);
+  input.addEventListener('keydown', event => {
+    event.stopPropagation();
+    if (event.key === 'Enter') finish(true);
+    if (event.key === 'Escape') finish(false);
+  });
+  for (const type of ['click', 'dblclick']) input.addEventListener(type, event => event.stopPropagation());
+  // Leaving the app is not a decision about the name.
+  input.addEventListener('blur', () => { if (document.hasFocus()) finish(true); });
+}
+
+function moveTo(target, names = [...selection], dir = view.path) {
+  if (!names.length || target === dir || names.some(name => `${target}/`.startsWith(`${join(dir, name)}/`))) return;
+  const back = { dir: target, names, done: t('change.movedBack', { count: names.length }), run: profile => transport.move(profile, target, names, dir) };
+  const name = server;
+  const undo = async () => {
+    // The entries come back here, so this is the folder to reload.
+    if (server !== name) return;
+    if (view.path !== dir) await openFolder(dir);
+    if (inUse(name, target, names)) return tell(t('change.inUse'), { error: true });
+    change({ ...back, dir, keep: names });
+  };
+  return change({
+    dir, names, done: t('change.moved', { count: names.length, folder: folderName(target) }),
+    run: profile => transport.move(profile, dir, names, target),
+  }).then(ok => { if (ok && notice) { notice.undo = undo; renderStatus(); } });
+}
+
+async function deleteSelection() {
+  const names = visibleNames().filter(name => selection.has(name));
+  const dir = view.path;
+  if (!names.length || working) return;
+  const sure = await confirm({ title: t('delete.title', { count: names.length, name: names[0] }), body: t('delete.body'), names: names.length > 1 ? names : [], action: t('delete.action'), danger: true });
+  if (sure && view.path === dir) change({ dir, names, done: t('change.deleted', { count: names.length }), run: profile => transport.remove(profile, dir, names) });
+}
+
+function confirm({ title, body, names, action, danger = false }) {
+  const dialog = $('confirmDialog');
+  const shown = names.slice(0, 8);
+  $('confirmTitle').textContent = title;
+  $('confirmBody').textContent = body;
+  $('confirmList').replaceChildren(...shown.map(name => el('li', {}, name)),
+    ...(names.length > shown.length ? [el('li', {}, t('conflict.more', { count: names.length - shown.length }))] : []));
+  $('confirmAction').textContent = action;
+  $('confirmAction').className = danger ? 'button danger' : 'button primary';
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'yes'), { once: true }));
+}
+
+/* Choosing where to move */
+
+let moving = null; // { dir, names, at, visit }
+async function browseMove(target) {
+  const current = moving;
+  const turn = ++current.visit;
+  current.at = target;
+  $('movePath').textContent = target;
+  $('btnMoveUp').disabled = !parentOf(target);
+  $('btnMoveHere').disabled = true;
+  $('moveList').replaceChildren(el('li', { className: 'note' }, t('folder.loading')));
+  let items;
+  try {
+    const { entries } = await transport.browse(config.profiles[server], target);
+    const inside = entries.filter(entry => entry.dir && !(target === current.dir && current.names.includes(entry.name)));
+    items = inside.map(entry => el('li', {}, el('button', { type: 'button', onclick: () => browseMove(join(target, entry.name)) }, icon('folder'), el('span', { className: 'label' }, entry.name))));
+    if (!items.length) items = [el('li', { className: 'note' }, t('move.noFolders'))];
+    if (turn === current.visit) $('btnMoveHere').disabled = target === current.dir;
+  } catch (error) { items = [el('li', { className: 'note' }, explain(error))]; }
+  if (turn === current.visit) $('moveList').replaceChildren(...items);
+}
+function openMove() {
+  if (!selection.size || working) return;
+  moving = { dir: view.path, names: [...selection], at: view.path, visit: 0 };
+  $('moveTitle').textContent = t('move.title', { count: selection.size, name: moving.names[0] });
+  $('moveDialog').showModal();
+  browseMove(view.path);
+}
+
+// Makes an element accept entries dragged from the list.
+function dropFolder(node, target) {
+  const accepts = () => dragged && target !== dragged.dir && !dragged.names.some(name => `${target}/`.startsWith(`${join(dragged.dir, name)}/`));
+  node.addEventListener('dragover', event => {
+    if (!accepts()) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    node.classList.add('drop-here');
+  });
+  node.addEventListener('dragleave', event => { if (!node.contains(event.relatedTarget)) node.classList.remove('drop-here'); });
+  node.addEventListener('drop', event => {
+    node.classList.remove('drop-here');
+    if (!accepts()) return;
+    event.preventDefault();
+    const { names, dir } = dragged;
+    dragged = null;
+    moveTo(target, names, dir);
+  });
+  return node;
+}
+
+/* Moving between folders */
+
+let back = [], forward = [];
 
 function render() {
   renderServers();
@@ -191,12 +508,15 @@ function render() {
   renderContent();
 }
 
-async function openFolder(value, { refresh = false } = {}) {
+async function openFolder(value, { refresh = false, travel = false } = {}) {
   const current = ++visit;
   const name = server;
-  showPathForm(false);
   const hadFocus = $('content').contains(document.activeElement) || $('crumbs').contains(document.activeElement);
   if (!refresh) {
+    showPathForm(false);
+    if (!travel && view.path && view.path !== value) { back.push(view.path); forward = []; }
+    selection.clear();
+    cursor = anchor = notice = null;
     view = { state: 'loading', path: value };
     connection[name] = connection[name] === 'ok' ? 'ok' : 'connecting';
     render();
@@ -215,40 +535,64 @@ async function openFolder(value, { refresh = false } = {}) {
     if (current !== visit) return renderServers();
     view = { state: 'error', path: value, error };
   }
+  // A refresh must not throw away a name being typed.
+  const typing = refresh && $('listBody').querySelector('input');
+  if (typing && view.state === 'ready') return;
   const scroll = $('content').scrollTop;
+  const rowFocused = $('listBody').contains(document.activeElement);
   render();
-  if (refresh) $('content').scrollTop = scroll;
+  if (refresh) {
+    $('content').scrollTop = scroll;
+    if (rowFocused) rows.get(cursor)?.focus({ preventScroll: true });
+    return;
+  }
+  if (document.activeElement === $('folderTitle')) (rows.get(visibleNames()[0]) ?? $('folderTitle')).focus();
   announce(view.state === 'error' ? t(`error.${errorKind(view.error)}.title`) : folderName(view.path));
 }
 
+function travel(from, to) {
+  if (!from.length) return;
+  if (view.path) to.push(view.path);
+  openFolder(from.pop(), { travel: true });
+}
+function goUp() {
+  const parent = view.path && parentOf(view.path);
+  if (parent) openFolder(parent);
+}
+function reload() {
+  if (view.path) openFolder(view.path, { refresh: view.state === 'ready' });
+}
+
 function openServer(name) {
+  if (name !== server) { back = []; forward = []; }
   server = name;
+  view = { state: 'none' };
   store('lastServer', name);
   const profile = config.profiles[name];
   const start = stored('lastFolder', {})[name] || profile.remoteDirDefault || config.remoteDirDefault || placesOf(name)[0];
   if (start) return openFolder(start);
   visit++;
-  view = { state: 'none' };
+  selection.clear();
   render();
   showPathForm(true);
 }
 
 function showPathForm(show) {
   $('pathForm').hidden = !show;
-  $('pathLine').hidden = show;
+  $('navLine').hidden = show;
   if (!show) return;
   $('pathInput').value = view.path || '/';
   $('pathInput').focus();
 }
 
-/* Uploads */
+/* Uploads and downloads */
 
 function listed(rows, status) { return rows.filter(row => row.status === status); }
 
 async function upload(paths) {
   if (!canUpload()) return;
   const profile = config.profiles[server];
-  const job = { server, profile, dir: view.path, rows: [] };
+  const job = { kind: 'upload', server, profile, dir: view.path, rows: [] };
   const from = visit;
   for (const local of paths) {
     const name = path.basename(local);
@@ -260,7 +604,7 @@ async function upload(paths) {
   if (!job.rows.length) return announce(t('upload.nothing'));
   try {
     const found = view.listing.missing ? [] : await transport.existing(profile, job.dir, job.rows.map(row => row.name));
-    if (found.length && !await confirmReplace(found)) return;
+    if (found.length && !await confirm({ title: t('conflict.title', { count: found.length }), body: t('conflict.body'), names: found, action: t('conflict.replace') })) return;
   } catch (error) {
     if (from !== visit) return announce(t(`error.${errorKind(error)}.title`));
     view = { state: 'error', path: job.dir, error };
@@ -270,15 +614,28 @@ async function upload(paths) {
   enqueue(job);
 }
 
-function confirmReplace(names) {
-  const dialog = $('conflictDialog');
-  const shown = names.slice(0, 8);
-  $('conflictTitle').textContent = t('conflict.title', { count: names.length });
-  $('conflictList').replaceChildren(...shown.map(name => el('li', {}, name)),
-    names.length > shown.length ? el('li', {}, t('conflict.more', { count: names.length - shown.length })) : '');
-  dialog.returnValue = '';
-  dialog.showModal();
-  return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'replace'), { once: true }));
+async function download() {
+  const names = visibleNames().filter(name => selection.has(name));
+  if (!names.length) return;
+  const job = { kind: 'download', server, profile: config.profiles[server], dir: view.path, rows: [] };
+  for (const name of names) job.rows.push({ name, folder: entryOf(name).dir, job });
+  job.local = await ipcRenderer.invoke('pick-download-folder', stored('downloadFolder'));
+  if (!job.local) return;
+  store('downloadFolder', job.local);
+  enqueue(job);
+}
+
+// Like the Finder: an existing "photo.jpg" is kept and the new one becomes "photo 2.jpg".
+const reserved = new Set();
+function freeLocalPath(dir, name, folder) {
+  const extension = folder ? '' : path.extname(name);
+  const stem = name.slice(0, name.length - extension.length);
+  for (let number = 1; ; number++) {
+    const candidate = path.join(dir, number === 1 ? name : `${stem} ${number}${extension}`);
+    if (reserved.has(candidate) || fs.existsSync(candidate)) continue;
+    reserved.add(candidate);
+    return candidate;
+  }
 }
 
 function enqueue(job) {
@@ -286,7 +643,7 @@ function enqueue(job) {
   if (!running) { transfers.length = 0; $('transferList').replaceChildren(); }
   for (const row of job.rows) {
     row.status = 'waiting';
-    row.title = el('span', { className: 'name', title: row.local }, row.name);
+    row.title = el('span', { className: 'name', title: row.local || join(job.dir, row.name) }, icon(job.kind === 'upload' ? 'up' : 'down'), row.name);
     row.bar = el('progress', { max: '100', 'aria-label': row.name });
     row.note = el('span', { className: 'note' });
     row.problem = el('p', { className: 'problem', hidden: true });
@@ -305,7 +662,8 @@ function setRow(row, status, { percent = null, speed = '', error = null } = {}) 
   row.error = error;
   row.node.dataset.status = status;
   if (percent === null) row.bar.removeAttribute('value'); else row.bar.value = percent;
-  const label = { waiting: 'waiting', uploading: 'uploading', done: 'complete', error: 'error', cancelled: 'cancelled' }[status];
+  const down = row.job.kind === 'download';
+  const label = { uploading: down ? 'downloading' : 'uploading', done: down ? 'downloaded' : 'uploaded' }[status] || status;
   row.note.textContent = status === 'uploading' && percent !== null ? `${percent} %  ${speed}` : t(`transfers.${label}`);
   row.problem.hidden = !error;
   if (error) {
@@ -315,11 +673,16 @@ function setRow(row, status, { percent = null, speed = '', error = null } = {}) 
 }
 
 function summary() {
-  const done = listed(transfers, 'done').length;
-  if (running) return t('transfers.running', { count: transfers.length, done, path: running.dir });
+  const done = listed(transfers, 'done');
+  if (running) {
+    const down = running.kind === 'download';
+    return t(down ? 'transfers.runningDown' : 'transfers.runningUp', { count: transfers.length, done: done.length, path: down ? running.local : running.dir });
+  }
   const parts = [];
+  const up = done.filter(row => row.job.kind === 'upload').length;
   const failed = listed(transfers, 'error').length + listed(transfers, 'cancelled').length;
-  if (done) parts.push(t('transfers.done', { count: done }));
+  if (up) parts.push(t('transfers.doneUp', { count: up }));
+  if (done.length - up) parts.push(t('transfers.doneDown', { count: done.length - up }));
   if (failed) parts.push(t('transfers.failed', { count: failed }));
   return parts.join(', ');
 }
@@ -329,6 +692,7 @@ function renderTransfers() {
   $('transfersTitle').textContent = summary();
   $('btnCancel').hidden = !running;
   $('btnClear').hidden = Boolean(running);
+  $('btnReveal').hidden = Boolean(running) || !listed(transfers, 'done').some(row => row.job.kind === 'download');
   $('btnRetry').hidden = Boolean(running) || !transfers.some(row => ['error', 'cancelled'].includes(row.status));
 }
 
@@ -338,9 +702,10 @@ function log(line) {
 function startLog(job) {
   const now = new Date();
   const stamp = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '_');
-  logFile = path.join(LOGS_DIR, `${stamp}_upload.log`);
+  logFile = path.join(LOGS_DIR, `${stamp}_${job.kind}.log`);
   try { fs.mkdirSync(LOGS_DIR, { recursive: true }); } catch { /* reported by the empty history */ }
-  log(`${job.server}  ${job.profile.user}@${job.profile.host}:${job.dir}`);
+  const remote = `${job.profile.user}@${job.profile.host}:${job.dir}`;
+  log(job.kind === 'upload' ? `${job.server}  → ${remote}` : `${job.server}  ${remote} → ${job.local}`);
 }
 
 async function work() {
@@ -351,14 +716,19 @@ async function work() {
     startLog(job);
     renderTransfers();
     try {
-      const target = await transport.ensureRemoteDir(job.profile, job.dir);
+      const target = job.kind === 'upload' ? await transport.ensureRemoteDir(job.profile, job.dir) : null;
       await transport.runPool(job.rows, MAX_PARALLEL, async row => {
         setRow(row, 'uploading');
-        const send = row.folder ? transport.uploadFolder : transport.uploadFile;
+        const progress = ({ percent, speed }) => { if (row.status === 'uploading') setRow(row, 'uploading', { percent, speed }); };
         try {
-          await send(job.profile, row.local, target, row.name, ({ percent, speed }) => {
-            if (row.status === 'uploading') setRow(row, 'uploading', { percent, speed });
-          });
+          if (job.kind === 'download') {
+            row.local = freeLocalPath(job.local, row.name, row.folder);
+            await transport.download(job.profile, job.dir, row.name, row.folder, row.local, row.name, progress);
+            setRow(row, 'done');
+            log(`OK     ${row.local}`);
+            return renderTransfers();
+          }
+          await (row.folder ? transport.uploadFolder : transport.uploadFile)(job.profile, row.local, target, row.name, progress);
           setRow(row, 'done');
           const key = freshKey(job.server, job.dir);
           if (!fresh.has(key)) fresh.set(key, new Set());
@@ -372,7 +742,8 @@ async function work() {
       for (const row of job.rows) finishWithError(row, error);
     }
     transport.endBatch();
-    if (server === job.server && view.path === job.dir && view.state === 'ready') openFolder(job.dir, { refresh: true });
+    reserved.clear();
+    if (job.kind === 'upload' && server === job.server && view.path === job.dir && view.state === 'ready') openFolder(job.dir, { refresh: true });
   }
   running = null;
   ipcRenderer.send('uploads-running', null);
@@ -383,44 +754,216 @@ async function work() {
 function finishWithError(row, error) {
   const cancelled = errorKind(error) === 'cancelled';
   setRow(row, cancelled ? 'cancelled' : 'error', { error: cancelled ? null : error });
-  log(`${cancelled ? 'STOP ' : 'ERROR'}  ${row.local}${cancelled ? '' : `\n${error.message || error}`}`);
+  log(`${cancelled ? 'STOP ' : 'ERROR'}  ${row.local || row.name}${cancelled ? '' : `\n${error.message || error}`}`);
 }
 
 /* Configuration */
 
-function loadConfig() {
+function readConfig() {
   config = null;
   configError = null;
-  server = null;
-  view = { state: 'none' };
-  visit++;
-  try {
-    const loaded = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
-    const { profiles } = loaded;
-    if (!profiles || typeof profiles !== 'object' || Array.isArray(profiles) || !Object.keys(profiles).length) throw new Error('No profiles');
-    config = loaded;
-  } catch (error) {
+  try { config = check(JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')), { allowEmpty: true }); } catch (error) {
     if (error.code !== 'ENOENT') configError = error;
-    return render();
   }
-  const names = Object.keys(config.profiles);
-  openServer([stored('lastServer'), config.defaultProfile].find(name => names.includes(name)) || names[0]);
 }
 
-async function importConfig() {
-  try {
-    if (!await ipcRenderer.invoke('import-config')) return;
-    for (const name of Object.keys(connection)) delete connection[name];
-    loadConfig();
-    announce(t('servers.imported'));
-  } catch (error) {
-    // Keep working with the current servers, if any: only the chosen file is wrong.
-    if (!config) { configError = error; return render(); }
-    visit++;
-    $('content').replaceChildren(message(t('welcome.badTitle'), t('welcome.badBody'),
-      el('button', { type: 'button', className: 'button primary', onclick: importConfig }, t('servers.import')), ' ',
-      el('button', { type: 'button', className: 'button', onclick: () => openFolder(view.path) }, t('common.cancel'))));
+/* Settings */
+
+const FIELDS = ['name', 'host', 'port', 'user', 'identityFile', 'remoteDirDefault', 'remoteRoots', 'knownHosts'];
+let editing = null; // name of the server in the form, '' for a new one
+let original = ''; // form contents when it was opened
+
+const field = name => $('serverForm').elements[name];
+const formState = () => JSON.stringify(FIELDS.map(name => field(name).value));
+const lines = text => text.split('\n').map(line => line.trim()).filter(Boolean);
+
+function settingsNote(text, { error = false, command = null } = {}) {
+  $('settingsNote').replaceChildren(text, ...(command ? [el('code', {}, command)] : []));
+  $('settingsNote').classList.toggle('form-error', error);
+}
+
+async function discardEdits() {
+  if (editing === null || formState() === original) return true;
+  return confirm({ title: t('settings.discardTitle'), body: t('settings.discardBody'), names: [], action: t('settings.discard') });
+}
+
+function renderSettings() {
+  $('settingsServers').replaceChildren(...Object.keys(config?.profiles ?? {}).map(name => el('li', {}, el('button', {
+    type: 'button', 'aria-current': name === editing ? 'true' : null,
+    onclick: async () => { if (await discardEdits()) editServer(name); },
+  }, name))));
+  $('serverForm').hidden = editing === null;
+  $('sshPicker').hidden = true;
+}
+
+function editServer(name) {
+  editing = name;
+  const profile = name ? config.profiles[name] : {};
+  for (const key of FIELDS) field(key).value = profile[key] ?? '';
+  field('name').value = name;
+  field('port').value = profile.port ?? 22;
+  field('remoteRoots').value = name ? placesOf(name).join('\n') : '';
+  original = formState();
+  settingsNote('');
+  $('btnServerDelete').hidden = !name;
+  renderSettings();
+  if (!name) field('name').focus();
+}
+
+// The profile as typed, keeping whatever else the file says about it.
+function typedProfile() {
+  const profile = { type: 'ssh', ...(editing ? config.profiles[editing] : {}) };
+  for (const key of ['host', 'user', 'identityFile', 'knownHosts', 'remoteDirDefault']) {
+    const value = field(key).value.trim();
+    if (value) profile[key] = value; else delete profile[key];
   }
+  profile.port = Number(field('port').value);
+  profile.remoteRoots = lines(field('remoteRoots').value);
+  sshArgs(profile);
+  for (const folder of [...profile.remoteRoots, ...(profile.remoteDirDefault ? [profile.remoteDirDefault] : [])]) {
+    try { remotePath(folder); } catch { throw Object.assign(new Error(folder), { folder }); }
+  }
+  return profile;
+}
+function typedError(error) {
+  settingsNote(error.folder ? t('settings.badFolder', { path: error.folder }) : t('settings.badServer'), { error: true });
+}
+
+async function saveConfig(next) {
+  await ipcRenderer.invoke('save-config', next);
+  config = next;
+  configError = null;
+}
+
+async function saveServer() {
+  const name = field('name').value.trim();
+  const previous = editing;
+  if (!name || (name !== previous && config?.profiles[name])) return settingsNote(t(name ? 'settings.nameTaken' : 'settings.nameNeeded'), { error: true });
+  if (previous && name !== previous && busy(previous)) return settingsNote(t('change.inUse'), { error: true });
+  let profile;
+  try { profile = typedProfile(); } catch (error) { return typedError(error); }
+  const list = Object.entries(config?.profiles ?? {}).map(entry => (entry[0] === previous ? [name, profile] : entry));
+  if (!previous) list.push([name, profile]);
+  const next = { version: 1, ...config, profiles: Object.fromEntries(list) };
+  if (next.defaultProfile === previous || !next.defaultProfile) next.defaultProfile = name;
+  try { await saveConfig(next); } catch (error) { return settingsNote(explain(error), { error: true }); }
+  forget(previous || name, previous && previous !== name ? name : null);
+  editServer(name);
+  settingsNote(t('settings.saved'));
+  settingsChanged = name;
+}
+
+// The form now holds the sidebar folders, so drop the ones kept apart. A renamed server keeps its last folder.
+function forget(name, newName = null) {
+  const places = stored('remoteRootsByProfile', {});
+  delete places[name];
+  store('remoteRootsByProfile', places);
+  delete connection[name];
+  if (newName === null) return;
+  const folders = stored('lastFolder', {});
+  if (folders[name]) folders[newName] = folders[name];
+  delete folders[name];
+  store('lastFolder', folders);
+  if (server === name) server = null;
+}
+
+async function deleteServer() {
+  const name = editing;
+  if (busy(name)) return settingsNote(t('change.inUse'), { error: true });
+  if (!await confirm({ title: t('settings.deleteTitle', { name }), body: t('settings.deleteBody'), names: [], action: t('settings.delete'), danger: true })) return;
+  const next = { ...config, profiles: Object.fromEntries(Object.entries(config.profiles).filter(([key]) => key !== name)) };
+  if (next.defaultProfile === name) delete next.defaultProfile;
+  try { await saveConfig(next); } catch (error) { return settingsNote(explain(error), { error: true }); }
+  forget(name);
+  const folders = stored('lastFolder', {});
+  delete folders[name];
+  store('lastFolder', folders);
+  if (server === name) server = null;
+  settingsChanged = true;
+  editing = null;
+  renderSettings();
+}
+
+async function testServer() {
+  let profile;
+  try { profile = typedProfile(); } catch (error) { return typedError(error); }
+  const before = formState();
+  $('btnServerTest').disabled = true;
+  settingsNote(t('servers.connecting'));
+  let result = [t('settings.testOk')];
+  try { await transport.test(profile); } catch (error) {
+    result = [explain(error), { error: true, command: errorKind(error) === 'hostKey' ? hostCommand(profile) : null }];
+  }
+  $('btnServerTest').disabled = false;
+  if (before === formState()) settingsNote(...result); else settingsNote('');
+}
+
+async function importFile() {
+  if (!await discardEdits()) return;
+  let names;
+  try { names = await ipcRenderer.invoke('import-config'); } catch {
+    editing = null;
+    openSettings();
+    return settingsNote(t('settings.badFile'), { error: true });
+  }
+  if (!names) return;
+  for (const name of names) forget(name);
+  readConfig();
+  settingsChanged = true;
+  if ($('settingsDialog').open) { editing = null; renderSettings(); settingsNote(t('settings.imported', { count: names.length })); }
+  else applySettings();
+  announce(t('settings.imported', { count: names.length }));
+}
+
+async function pickSshHosts() {
+  if (!await discardEdits()) return;
+  openSettings();
+  editing = null;
+  renderSettings();
+  settingsNote('');
+  const hosts = (await sshHosts()).filter(host => !config?.profiles[host.name]);
+  $('sshPicker').hidden = false;
+  $('sshText').textContent = t(hosts.length ? 'settings.sshPick' : 'settings.sshNone');
+  $('btnSshAdd').hidden = !hosts.length;
+  $('sshList').replaceChildren(...hosts.map(host => el('li', {}, el('label', {},
+    el('input', { type: 'checkbox', value: host.name }), el('span', {}, host.name, el('small', {}, `${host.profile.user}@${host.address}`))))));
+  $('sshPicker').onsubmit = async event => {
+    event.preventDefault();
+    const wanted = new Set(Array.from($('sshList').querySelectorAll(':checked'), box => box.value));
+    const added = hosts.filter(host => wanted.has(host.name));
+    if (!added.length) return;
+    try {
+      await saveConfig({ version: 1, ...config, profiles: { ...config?.profiles, ...Object.fromEntries(added.map(host => [host.name, host.profile])) } });
+    } catch (error) { return settingsNote(explain(error), { error: true }); }
+    settingsChanged = settingsChanged || true;
+    editServer(added[0].name);
+    settingsNote(t('settings.imported', { count: added.length }));
+  };
+}
+
+let settingsChanged = null; // name of the server to open on closing, or true
+function openSettings() {
+  if ($('settingsDialog').open) return;
+  settingsChanged = null;
+  editing = null;
+  settingsNote('');
+  renderSettings();
+  $('settingsDialog').showModal();
+}
+function applySettings() {
+  const names = Object.keys(config?.profiles ?? {});
+  const wanted = [settingsChanged, server, stored('lastServer')].find(name => names.includes(name)) || names[0];
+  settingsChanged = null;
+  if (wanted) return openServer(wanted);
+  server = null;
+  visit++;
+  view = { state: 'none' };
+  render();
+}
+async function closeSettings() {
+  if (!await discardEdits()) return;
+  editing = null;
+  $('settingsDialog').close();
 }
 
 /* History */
@@ -451,6 +994,8 @@ function applyLanguage() {
   document.documentElement.lang = language;
   $('language').value = language;
   for (const node of document.querySelectorAll('[data-i18n]')) node.textContent = t(node.dataset.i18n);
+  for (const node of document.querySelectorAll('[data-i18n-title]')) node.title = t(node.dataset.i18nTitle);
+  for (const node of document.querySelectorAll('[data-i18n-description]')) node.setAttribute('aria-description', t(node.dataset.i18nDescription));
   for (const node of document.querySelectorAll('[data-i18n-label]')) node.setAttribute('aria-label', t(node.dataset.i18nLabel));
   for (const row of transfers) if (row.status !== 'uploading') setRow(row, row.status, { error: row.error });
   renderTransfers();
@@ -462,11 +1007,144 @@ $('language').addEventListener('change', event => {
   language = event.target.value;
   store('language', language);
   applyLanguage();
+  notice = null;
   render();
 });
-$('btnImport').addEventListener('click', importConfig);
+$('btnSettings').addEventListener('click', () => { openSettings(); if (server) editServer(server); });
+$('btnSettingsClose').addEventListener('click', closeSettings);
+$('settingsDialog').addEventListener('cancel', event => { event.preventDefault(); closeSettings(); });
+$('settingsDialog').addEventListener('close', () => { if (settingsChanged) applySettings(); });
+$('btnServerAdd').addEventListener('click', async () => { if (await discardEdits()) editServer(''); });
+$('btnImportFile').addEventListener('click', importFile);
+$('btnImportSsh').addEventListener('click', pickSshHosts);
+$('serverForm').addEventListener('submit', event => { event.preventDefault(); saveServer(); });
+$('btnServerTest').addEventListener('click', testServer);
+$('btnServerDelete').addEventListener('click', deleteServer);
+$('btnPickKey').addEventListener('click', async () => {
+  const file = await ipcRenderer.invoke('pick-key');
+  if (file) field('identityFile').value = file.startsWith(`${os.homedir()}/`) ? `~${file.slice(os.homedir().length)}` : file;
+});
 $('btnHistory').addEventListener('click', openHistory);
 $('btnLogsFolder').addEventListener('click', () => ipcRenderer.invoke('open-logs-folder'));
+
+$('btnBack').addEventListener('click', () => travel(back, forward));
+$('btnForward').addEventListener('click', () => travel(forward, back));
+$('btnUp').addEventListener('click', goUp);
+new ResizeObserver(() => { if (server && view.path && !$('crumbs').querySelector(':popover-open')) renderCrumbs(); }).observe($('navLine'));
+
+$('list').addEventListener('command', event => { if (event.command === '--sort') sortBy(event.source.closest('th').dataset.sort); });
+$('listBody').addEventListener('click', event => {
+  const name = event.target.closest('tr')?.dataset.name;
+  if (event.shiftKey && anchor !== null) return selectRange(name);
+  if (!event.metaKey && !event.ctrlKey) return select([name], { focus: name });
+  const names = new Set(selection);
+  if (!names.delete(name)) names.add(name);
+  select(names, { focus: name });
+});
+$('listBody').addEventListener('dblclick', event => {
+  const name = event.target.closest('tr').dataset.name;
+  if (entryOf(name)?.dir) openFolder(join(view.path, name));
+});
+$('content').addEventListener('click', event => {
+  if (!event.target.closest('table, button, details, code') && selection.size) select([]);
+});
+$('listBody').addEventListener('contextmenu', event => {
+  event.preventDefault();
+  const name = event.target.closest('tr').dataset.name;
+  if (!selection.has(name)) select([name], { focus: name });
+  ipcRenderer.send('context-menu', [
+    entryOf(name).dir && selection.size === 1 && { id: 'open', label: t('list.open') },
+    { id: 'download', label: t('list.download') },
+    { type: 'separator' },
+    { id: 'rename', label: t('list.rename'), enabled: !$('btnRename').disabled },
+    { id: 'move', label: t('list.move'), enabled: !working },
+    { type: 'separator' },
+    { id: 'delete', label: t('list.delete'), enabled: !working },
+  ].filter(Boolean));
+});
+ipcRenderer.on('context-action', (_event, id) => {
+  if (id === 'open') openFolder(join(view.path, [...selection][0]));
+  else ({ download, rename: startRename, move: openMove, delete: deleteSelection })[id]?.();
+});
+$('listBody').addEventListener('dragstart', event => {
+  const name = event.target.closest('tr')?.dataset.name;
+  if (!selection.has(name)) select([name], { focus: name });
+  dragged = { dir: view.path, names: [...selection] };
+  event.dataTransfer.effectAllowed = 'move';
+  event.dataTransfer.setData('application/x-server-entries', '');
+});
+window.addEventListener('dragend', () => { dragged = null; });
+
+$('listBody').addEventListener('keydown', event => {
+  const names = visibleNames();
+  const at = names.indexOf(cursor ?? names[0]);
+  const command = event.metaKey || event.ctrlKey;
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (command && event.key === 'ArrowDown' && selection.size === 1 && entryOf([...selection][0]).dir) openFolder(join(view.path, [...selection][0]));
+  else if (command && step) return;
+  else if (step || event.key === 'Home' || event.key === 'End') {
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? names.length - 1
+      : selection.size ? Math.min(names.length - 1, Math.max(0, at + step)) : at;
+    if (event.shiftKey) selectRange(names[next]); else select([names[next]], { focus: names[next] });
+  } else if (event.key === ' ') select([names[at]], { focus: names[at] });
+  else if (event.key === 'Enter') startRename();
+  else if (event.key === 'Escape') select([]);
+  else if (event.key === 'Delete' || (command && event.key === 'Backspace')) deleteSelection();
+  else return;
+  event.preventDefault();
+});
+window.addEventListener('keydown', event => {
+  if (!event.metaKey || event.defaultPrevented || !server || document.querySelector('dialog[open]') || event.target.matches('input')) return;
+  const action = {
+    '[': () => travel(back, forward), ']': () => travel(forward, back), ArrowUp: goUp, r: reload,
+    a: () => { if (!$('list').hidden) select(visibleNames(), { focus: cursor ?? visibleNames()[0] }); },
+  }[event.key];
+  if (!action) return;
+  event.preventDefault();
+  action();
+});
+
+$('btnDownload').addEventListener('click', download);
+$('btnRename').addEventListener('click', startRename);
+$('btnMove').addEventListener('click', openMove);
+$('btnDelete').addEventListener('click', deleteSelection);
+$('btnUndo').addEventListener('click', () => notice?.undo?.());
+$('btnMoveUp').addEventListener('click', () => browseMove(parentOf(moving.at)));
+$('btnMoveCancel').addEventListener('click', () => $('moveDialog').close());
+$('btnMoveHere').addEventListener('click', () => {
+  $('moveDialog').close();
+  moveTo(moving.at, moving.names, moving.dir);
+});
+
+/* Sidebar width */
+
+const WIDTH = { min: 170, max: 440, normal: 232 };
+function setSidebar(width, { save = true } = {}) {
+  const value = Math.round(Math.min(WIDTH.max, window.innerWidth * 0.4, Math.max(WIDTH.min, width)));
+  document.documentElement.style.setProperty('--sidebar', `${value}px`);
+  $('splitter').setAttribute('aria-valuenow', value);
+  if (save) store('sidebarWidth', value);
+  return value;
+}
+let sidebarWidth = setSidebar(stored('sidebarWidth', WIDTH.normal), { save: false });
+$('splitter').addEventListener('pointerdown', event => {
+  if (event.button !== 0) return;
+  $('splitter').setPointerCapture(event.pointerId);
+  const offset = event.clientX - sidebarWidth;
+  const move = moved => { sidebarWidth = setSidebar(moved.clientX - offset, { save: false }); };
+  $('splitter').addEventListener('pointermove', move);
+  $('splitter').addEventListener('lostpointercapture', () => {
+    $('splitter').removeEventListener('pointermove', move);
+    store('sidebarWidth', sidebarWidth);
+  }, { once: true });
+});
+$('splitter').addEventListener('dblclick', () => { sidebarWidth = setSidebar(WIDTH.normal); });
+$('splitter').addEventListener('keydown', event => {
+  const target = { ArrowLeft: sidebarWidth - 16, ArrowRight: sidebarWidth + 16, Home: WIDTH.min, End: WIDTH.max }[event.key];
+  if (target === undefined) return;
+  event.preventDefault();
+  sidebarWidth = setSidebar(target);
+});
 
 $('btnEditPath').addEventListener('click', () => showPathForm(true));
 $('btnPathCancel').addEventListener('click', () => { showPathForm(false); $('btnEditPath').focus(); });
@@ -512,13 +1190,14 @@ $('btnCancel').addEventListener('click', () => {
   for (const job of queue.splice(0)) for (const row of job.rows) setRow(row, 'cancelled');
   transport.cancel();
 });
+$('btnReveal').addEventListener('click', () => ipcRenderer.send('reveal', listed(transfers, 'done').filter(row => row.job.kind === 'download').pop().local));
 $('btnClear').addEventListener('click', () => { transfers.length = 0; $('transferList').replaceChildren(); renderTransfers(); });
 $('btnRetry').addEventListener('click', () => {
   const jobs = new Map();
   for (const row of transfers.filter(row => ['error', 'cancelled'].includes(row.status))) {
     const { job, local, name, folder } = row;
     if (!jobs.has(job)) jobs.set(job, { ...job, rows: [] });
-    jobs.get(job).rows.push({ local, name, folder, job: jobs.get(job) });
+    jobs.get(job).rows.push({ local: job.kind === 'upload' ? local : undefined, name, folder, job: jobs.get(job) });
   }
   for (const job of jobs.values()) enqueue(job);
 });
@@ -552,4 +1231,6 @@ window.addEventListener('drop', event => {
 window.addEventListener('beforeunload', () => { transport.cancel(); });
 
 applyLanguage();
-loadConfig();
+readConfig();
+settingsChanged = stored('lastServer', config?.defaultProfile);
+applySettings();

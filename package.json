@@ -42,6 +42,7 @@
       "!release{,/**}",
       "transport.js",
       "i18n.js",
+      "config.js",
       "fonts/**/*"
     ],
     "asar": true,

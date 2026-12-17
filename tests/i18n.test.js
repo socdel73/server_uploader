@@ -14,7 +14,7 @@ test('every language has the same texts with the same variables', () => {
 
 test('every text used by the interface exists', () => {
   const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
-  const keys = [...read('index.html').matchAll(/data-i18n(?:-label)?="([^"]+)"/g), ...read('renderer.js').matchAll(/\bt\('([\w.]+)'/g)].map(m => m[1]);
+  const keys = [...read('index.html').matchAll(/data-i18n(?:-[a-z]+)?="([^"]+)"/g), ...read('renderer.js').matchAll(/\bt\('([\w.]+)'/g)].map(m => m[1]);
   assert.ok(keys.length > 40);
   for (const key of keys) assert.notEqual(translate('en', key, { count: 2 }), key);
 });
@@ -24,7 +24,7 @@ test('errors are explained by their cause', () => {
     hostKey: 'Host key verification failed.', auth: 'tester@host: Permission denied (publickey).',
     hostChanged: 'WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nHost key verification failed.',
     permission: "mkdir: cannot create directory '/srv/x': Permission denied", network: 'ssh: connect to host x port 22: Operation timed out',
-    notDir: 'NOT_A_DIR:/srv/x', space: 'write failed: No space left on device', generic: 'rsync exit 23',
+    notDir: 'NOT_A_DIR:/srv/x', exists: 'ssh exit 4\nEXISTS:a.txt', notFound: 'ssh exit 6\nNOT_FOUND:a.txt', space: 'write failed: No space left on device', generic: 'rsync exit 23',
   };
   for (const [kind, message] of Object.entries(cases)) assert.equal(errorKind(new Error(message)), kind);
   assert.equal(errorKind({ code: 'CANCELLED' }), 'cancelled');

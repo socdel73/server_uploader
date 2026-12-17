@@ -97,12 +97,13 @@ test('browse lists one level and existing finds only names already there', async
   fs.writeFileSync(path.join(root, "it's $(x).txt"), ''); fs.writeFileSync(path.join(root, '.env'), '');
   fs.symlinkSync(path.join(root, 'b dir'), path.join(root, 'link'));
   const listing = await transport.browse(profile, root);
-  assert.deepEqual(listing.dirs, ['a2', 'a10', 'b dir', 'link']);
-  assert.deepEqual(listing.files, ["it's $(x).txt"]);
+  const names = folders => listing.entries.filter(entry => entry.dir === folders).map(entry => entry.name).sort();
+  assert.deepEqual(names(true), ['a10', 'a2', 'b dir', 'link']);
+  assert.deepEqual(names(false), ["it's $(x).txt"]);
   assert.equal((await transport.browse(profile, path.join(root, 'nope'))).missing, true);
   await assert.rejects(transport.browse(profile, path.join(root, "it's $(x).txt")), /NOT_A_DIR/);
   fs.mkdirSync(path.join(root, 'empty'));
-  assert.deepEqual((await transport.browse(profile, path.join(root, 'empty'))).dirs, []);
+  assert.deepEqual((await transport.browse(profile, path.join(root, 'empty'))).entries, []);
   assert.deepEqual(await transport.existing(profile, root, ['new', "it's $(x).txt", 'a2']), ["it's $(x).txt", 'a2']);
   await assert.rejects(transport.browse(profile, '/etc'), { code: 'PROTECTED_PATH' });
 });
@@ -125,4 +126,57 @@ test('folder progress follows the file list whichever way rsync counts', async (
     await transport.uploadFolder(profile, '/tmp/site', '/srv/www', 'id', p => seen.push(p.percent));
     assert.deepEqual(seen, [null, 50, 75]);
   }
+});
+
+test('browse reports size and date, also for accented names and trailing spaces', async t => {
+  const { dir, transport } = fixture(t);
+  fs.writeFileSync(path.join(dir, 'cançó '), '12345');
+  fs.utimesSync(path.join(dir, 'cançó '), 1700000000, 1700000000);
+  const entry = (await transport.browse(profile, dir)).entries.find(item => item.name.normalize() === 'cançó ');
+  assert.deepEqual({ ...entry, name: '' }, { name: '', dir: false, size: 5, mtime: 1700000000000 });
+});
+
+test('rename and move never replace, and move nothing if one name is taken', async t => {
+  const { dir, transport } = fixture(t);
+  const from = path.join(dir, "from ' $(x)"), to = path.join(dir, 'to'); fs.mkdirSync(from); fs.mkdirSync(to);
+  for (const name of ['a', '-b', "c ' d"]) fs.writeFileSync(path.join(from, name), name);
+  await transport.rename(profile, from, 'a', 'nou $(id)');
+  assert.equal(fs.readFileSync(path.join(from, 'nou $(id)'), 'utf8'), 'a');
+  await assert.rejects(transport.rename(profile, from, '-b', "c ' d"), { code: 'EXISTS' });
+  fs.writeFileSync(path.join(to, '-b'), 'keep');
+  await assert.rejects(transport.move(profile, from, ["c ' d", '-b'], to), { code: 'EXISTS', names: ['-b'] });
+  assert.equal(fs.existsSync(path.join(from, "c ' d")), true);
+  assert.equal(fs.readFileSync(path.join(to, '-b'), 'utf8'), 'keep');
+  await transport.move(profile, from, ["c ' d", 'nou $(id)'], to);
+  assert.deepEqual(fs.readdirSync(to).sort(), ['-b', "c ' d", 'nou $(id)']);
+  fs.mkdirSync(path.join(to, 'in'));
+  await assert.rejects(transport.move(profile, dir, ['to'], path.join(to, 'in')), { code: 'INTO_ITSELF' });
+  await assert.rejects(transport.move(profile, to, ['-b'], path.join(dir, 'nope')), /NOT_A_DIR/);
+});
+
+test('remove deletes only the named entries and never follows links', async t => {
+  const { dir, transport } = fixture(t);
+  fs.mkdirSync(path.join(dir, 'target')); fs.writeFileSync(path.join(dir, 'target', 'precious'), '');
+  fs.symlinkSync(path.join(dir, 'target'), path.join(dir, 'link'));
+  fs.mkdirSync(path.join(dir, "old ' *", 'sub'), { recursive: true }); fs.writeFileSync(path.join(dir, 'other'), '');
+  await transport.remove(profile, dir, ['link', "old ' *"]);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['fake-ssh', 'other', 'target']);
+  assert.equal(fs.existsSync(path.join(dir, 'target', 'precious')), true);
+  await assert.rejects(transport.remove(profile, dir, ['ghost']), /NOT_FOUND/);
+  for (const bad of ['', '.', '..', 'a/b', '../x', 'a\nb']) await assert.rejects(transport.remove(profile, dir, [bad]), { code: 'BAD_NAME' });
+  for (const system of ['/', '/var', '/etc/nginx', '/usr/local/x', '/var/lib/mysql']) await assert.rejects(transport.remove(profile, system, ['x']), { code: 'PROTECTED_PATH' });
+});
+
+test('download copies files, linked files and folders', async t => {
+  const { dir, transport } = fixture(t);
+  const source = path.join(dir, "web ' $(x)"), local = path.join(dir, 'local é'); fs.mkdirSync(path.join(source, 'sub'), { recursive: true }); fs.mkdirSync(local);
+  fs.writeFileSync(path.join(source, 'sub', "l'estiu.txt"), 'sol'); fs.symlinkSync(path.join(source, 'sub', "l'estiu.txt"), path.join(source, 'link.txt'));
+  transport.beginBatch();
+  await transport.download(profile, dir, path.basename(source), true, path.join(local, 'web 2'), 'a');
+  await transport.download(profile, path.join(source, 'sub'), "l'estiu.txt", false, path.join(local, 'estiu 2.txt'), 'b');
+  await transport.download(profile, source, 'link.txt', false, path.join(local, 'link.txt'), 'c');
+  transport.endBatch();
+  assert.equal(fs.readFileSync(path.join(local, 'web 2', 'sub', "l'estiu.txt"), 'utf8'), 'sol');
+  assert.equal(fs.readFileSync(path.join(local, 'estiu 2.txt'), 'utf8'), 'sol');
+  assert.equal(fs.lstatSync(path.join(local, 'link.txt')).isFile(), true);
 });

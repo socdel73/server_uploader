@@ -12,48 +12,80 @@
     <svg hidden>
       <symbol id="i-folder" viewBox="0 0 20 20"><path d="M2 5.5A1.5 1.5 0 0 1 3.5 4h4l2 2h7A1.5 1.5 0 0 1 18 7.5v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 14.5z" /></symbol>
       <symbol id="i-file" viewBox="0 0 20 20"><path d="M5 2.5h6.5L15.5 6.5v11H5z M11.5 2.5v4h4" /></symbol>
+      <symbol id="i-up" viewBox="0 0 20 20"><path d="M10 16V4M5 9l5-5 5 5" /></symbol>
+      <symbol id="i-down" viewBox="0 0 20 20"><path d="M10 4v12M5 11l5 5 5-5" /></symbol>
+      <symbol id="i-back" viewBox="0 0 20 20"><path d="M12 4l-6 6 6 6" /></symbol>
+      <symbol id="i-forward" viewBox="0 0 20 20"><path d="M8 4l6 6-6 6" /></symbol>
     </svg>
 
     <nav class="sidebar" aria-labelledby="serversTitle">
       <h2 id="serversTitle" data-i18n="servers.title"></h2>
       <ul id="servers" class="servers"></ul>
       <div class="sidebar-foot">
-        <button id="btnImport" type="button" class="side-button" data-i18n="servers.import"></button>
         <button id="btnHistory" type="button" class="side-button" data-i18n="history.open"></button>
-        <select id="language" data-i18n-label="language.label">
-          <option value="ca">Català</option>
-          <option value="es">Español</option>
-          <option value="en">English</option>
-        </select>
+        <button id="btnSettings" type="button" class="side-button" data-i18n="settings.open"></button>
       </div>
     </nav>
 
+    <div id="splitter" class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-valuemin="170" aria-valuemax="440" data-i18n-label="servers.resize"></div>
+
     <main id="main">
       <header class="folder-head" id="folderHead">
-        <div class="folder-name">
-          <h1 id="folderTitle" tabindex="-1"></h1>
-          <div class="path-line" id="pathLine">
-            <span id="crumbs" class="crumbs"></span>
-            <button id="btnEditPath" type="button" class="link" data-i18n="path.edit"></button>
-            <button id="btnPin" type="button" class="link"></button>
+        <div class="nav-line" id="navLine">
+          <div class="nav-buttons">
+            <button id="btnBack" type="button" class="icon-button" data-i18n-label="path.back" data-i18n-title="path.back"><svg aria-hidden="true"><use href="#i-back" /></svg></button>
+            <button id="btnForward" type="button" class="icon-button" data-i18n-label="path.forward" data-i18n-title="path.forward"><svg aria-hidden="true"><use href="#i-forward" /></svg></button>
+            <button id="btnUp" type="button" class="icon-button" data-i18n-label="path.up" data-i18n-title="path.up"><svg aria-hidden="true"><use href="#i-up" /></svg></button>
           </div>
-          <form id="pathForm" class="path-form" hidden>
-            <input id="pathInput" type="text" spellcheck="false" autocomplete="off" data-i18n-label="path.label" placeholder="/srv/www/client" />
-            <button type="submit" class="button" data-i18n="path.go"></button>
-            <button type="button" id="btnPathCancel" class="link" data-i18n="common.cancel"></button>
-          </form>
+          <nav class="crumbs" data-i18n-label="path.trail"><ol id="crumbs"></ol></nav>
+          <button id="btnEditPath" type="button" class="link" data-i18n="path.edit"></button>
+          <button id="btnPin" type="button" class="link"></button>
         </div>
-        <div class="folder-actions">
-          <button id="btnNewFolder" type="button" class="button" data-i18n="folder.new"></button>
-          <button id="btnChoose" type="button" class="button primary" data-i18n="upload.choose"></button>
+        <form id="pathForm" class="path-form" hidden>
+          <input id="pathInput" type="text" spellcheck="false" autocomplete="off" data-i18n-label="path.label" placeholder="/srv/www/client" />
+          <button type="submit" class="button" data-i18n="path.go"></button>
+          <button id="btnPathCancel" type="button" class="link" data-i18n="common.cancel"></button>
+        </form>
+        <div class="title-line">
+          <h1 id="folderTitle" tabindex="-1"></h1>
+          <div class="folder-actions">
+            <button id="btnNewFolder" type="button" class="button" data-i18n="folder.new"></button>
+            <button id="btnChoose" type="button" class="button primary" data-i18n="upload.choose"></button>
+          </div>
         </div>
       </header>
 
-      <section id="content" class="content" aria-labelledby="folderTitle"></section>
+      <section id="content" class="content" aria-labelledby="folderTitle">
+        <div id="state"></div>
+        <table id="list" role="grid" aria-multiselectable="true" aria-labelledby="folderTitle" hidden>
+          <thead>
+            <tr>
+              <th scope="col" data-sort="name"><button type="button" commandfor="list" command="--sort" data-i18n-description="list.sortable"><span data-i18n="list.name"></span></button></th>
+              <th scope="col" data-sort="mtime"><button type="button" commandfor="list" command="--sort" data-i18n-description="list.sortable"><span data-i18n="list.mtime"></span></button></th>
+              <th scope="col" data-sort="size"><button type="button" commandfor="list" command="--sort" data-i18n-description="list.sortable"><span data-i18n="list.size"></span></button></th>
+              <th scope="col" data-sort="kind"><button type="button" commandfor="list" command="--sort" data-i18n-description="list.sortable"><span data-i18n="list.kind"></span></button></th>
+            </tr>
+          </thead>
+          <tbody id="listBody"></tbody>
+        </table>
+        <p id="listNote" class="note" hidden></p>
+      </section>
+
+      <div id="statusBar" class="status-bar" hidden>
+        <p id="statusText"></p>
+        <button id="btnUndo" type="button" class="link" data-i18n="change.undo"></button>
+        <div class="status-actions">
+          <button id="btnDownload" type="button" class="button" data-i18n="list.download"></button>
+          <button id="btnRename" type="button" class="button" data-i18n="list.rename"></button>
+          <button id="btnMove" type="button" class="button" data-i18n="list.move"></button>
+          <button id="btnDelete" type="button" class="button" data-i18n="list.delete"></button>
+        </div>
+      </div>
 
       <section id="transfers" class="transfers" aria-labelledby="transfersTitle" hidden>
         <header>
           <h2 id="transfersTitle"></h2>
+          <button id="btnReveal" type="button" class="button" data-i18n="transfers.reveal"></button>
           <button id="btnRetry" type="button" class="button" data-i18n="transfers.retry" hidden></button>
           <button id="btnCancel" type="button" class="button" data-i18n="transfers.cancel" hidden></button>
           <button id="btnClear" type="button" class="button" data-i18n="transfers.clear" hidden></button>
@@ -65,14 +97,76 @@
       <p id="announcer" class="sr-only" role="status"></p>
     </main>
 
-    <dialog id="conflictDialog" aria-labelledby="conflictTitle">
-      <h1 id="conflictTitle"></h1>
-      <p data-i18n="conflict.body"></p>
-      <ul id="conflictList" class="conflict-list"></ul>
-      <form method="dialog">
+    <dialog id="settingsDialog" class="settings" aria-labelledby="settingsTitle">
+      <header>
+        <h1 id="settingsTitle" data-i18n="settings.title"></h1>
+        <select id="language" data-i18n-label="language.label">
+          <option value="ca">Català</option>
+          <option value="es">Español</option>
+          <option value="en">English</option>
+        </select>
+        <button type="button" id="btnSettingsClose" class="button" data-i18n="common.close"></button>
+      </header>
+      <div class="settings-body">
+        <div class="settings-side">
+          <h2 data-i18n="servers.title"></h2>
+          <ul id="settingsServers"></ul>
+          <button type="button" id="btnServerAdd" class="button" data-i18n="settings.add"></button>
+          <button type="button" id="btnImportFile" class="button" data-i18n="settings.importFile"></button>
+          <button type="button" id="btnImportSsh" class="button" data-i18n="settings.importSsh"></button>
+        </div>
+        <div class="settings-main">
+          <form id="serverForm" hidden>
+            <label><span data-i18n="settings.name"></span><input name="name" type="text" spellcheck="false" autocomplete="off" required /></label>
+            <div class="pair">
+              <label><span data-i18n="settings.host"></span><input name="host" type="text" spellcheck="false" autocomplete="off" required placeholder="example.com" /></label>
+              <label class="short"><span data-i18n="settings.port"></span><input name="port" type="text" inputmode="numeric" required /></label>
+            </div>
+            <label><span data-i18n="settings.user"></span><input name="user" type="text" spellcheck="false" autocomplete="off" required /></label>
+            <div class="pair">
+              <label><span data-i18n="settings.key"></span><input name="identityFile" type="text" spellcheck="false" autocomplete="off" placeholder="~/.ssh/id_ed25519" /></label>
+              <button type="button" id="btnPickKey" class="button" data-i18n="settings.pickKey"></button>
+            </div>
+            <label><span data-i18n="settings.start"></span><input name="remoteDirDefault" type="text" spellcheck="false" autocomplete="off" placeholder="/srv/www/client" /></label>
+            <label><span data-i18n="settings.folders"></span><textarea name="remoteRoots" rows="3" spellcheck="false" placeholder="/srv/www"></textarea></label>
+            <details><summary data-i18n="settings.advanced"></summary><label><span data-i18n="settings.knownHosts"></span><input name="knownHosts" type="text" spellcheck="false" autocomplete="off" placeholder="~/.ssh/known_hosts" /></label></details>
+            <div class="dialog-actions">
+              <button type="button" id="btnServerDelete" class="link" data-i18n="settings.delete"></button>
+              <button type="button" id="btnServerTest" class="button" data-i18n="settings.test"></button>
+              <button type="submit" class="button primary" data-i18n="settings.save"></button>
+            </div>
+          </form>
+          <form id="sshPicker" hidden>
+            <p id="sshText"></p>
+            <ul id="sshList" class="ssh-list"></ul>
+            <div class="dialog-actions"><button type="submit" id="btnSshAdd" class="button primary" data-i18n="settings.sshAdd"></button></div>
+          </form>
+          <p id="settingsNote" role="status"></p>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="confirmDialog" aria-labelledby="confirmTitle" aria-describedby="confirmBody">
+      <h1 id="confirmTitle"></h1>
+      <p id="confirmBody"></p>
+      <ul id="confirmList" class="name-list"></ul>
+      <form method="dialog" class="dialog-actions">
         <button value="" class="button" autofocus data-i18n="common.cancel"></button>
-        <button value="replace" class="button primary" data-i18n="conflict.replace"></button>
+        <button value="yes" id="confirmAction"></button>
       </form>
+    </dialog>
+
+    <dialog id="moveDialog" class="move" aria-labelledby="moveTitle">
+      <h1 id="moveTitle"></h1>
+      <div class="move-path">
+        <button id="btnMoveUp" type="button" class="icon-button" data-i18n-label="path.up" data-i18n-title="path.up"><svg aria-hidden="true"><use href="#i-up" /></svg></button>
+        <p id="movePath"></p>
+      </div>
+      <ul id="moveList" class="move-list"></ul>
+      <div class="dialog-actions">
+        <button id="btnMoveCancel" type="button" class="button" data-i18n="common.cancel"></button>
+        <button id="btnMoveHere" type="button" class="button primary" data-i18n="move.here"></button>
+      </div>
     </dialog>
 
     <dialog id="folderDialog" aria-labelledby="folderDialogTitle">

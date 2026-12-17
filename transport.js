@@ -1,7 +1,9 @@
 const cp = require('node:child_process');
 const path = require('node:path');
 const os = require('node:os');
-const FILE_LIMIT = 500;
+const ENTRY_LIMIT = 3000;
+// Folders of the system: nothing inside them is renamed, moved or deleted.
+const SYSTEM_FOLDERS = /^\/(bin|boot|dev|etc|lib|lib64|proc|root|run|sbin|sys|tmp|usr|var\/(lib|log|run|spool))(\/|$)/;
 
 function quote(value) { return "'" + String(value).replace(/'/g, "'\"'\"'") + "'"; }
 function fail(code, message) { return Object.assign(new Error(message), { code }); }
@@ -14,6 +16,16 @@ function remotePath(value) {
     throw fail('PROTECTED_PATH', 'Tria una carpeta de destinació específica.');
   }
   return normalized;
+}
+// A path whose contents may be changed, and a plain name inside it.
+function editablePath(value) {
+  const target = remotePath(value);
+  if (SYSTEM_FOLDERS.test(target)) throw fail('PROTECTED_PATH', 'Aquesta carpeta és del sistema.');
+  return target;
+}
+function entryName(value) {
+  if (typeof value !== 'string' || !value || value === '.' || value === '..' || /[\/\x00-\x1f\x7f]/.test(value)) throw fail('BAD_NAME', 'Nom no vàlid.');
+  return value;
 }
 function home(value) { return value?.startsWith('~/') ? path.join(os.homedir(), value.slice(2)) : value; }
 function sshArgs(profile) {
@@ -59,6 +71,9 @@ function createTransport({ spawn = cp.spawn, ssh = '/usr/bin/ssh', rsync = '/usr
       token?.children.add(proc);
       if (uploadId) activeUploads.set(uploadId, { proc });
       let stdout = '', stderr = '';
+      // Decode as a stream: a name must never be cut in the middle of a character.
+      proc.stdout.setEncoding?.('utf8');
+      proc.stderr.setEncoding?.('utf8');
       proc.stdout.on('data', data => { const text = data.toString(); stdout = (stdout + text).slice(-1024 * 1024); onData?.(text); });
       proc.stderr.on('data', data => { stderr = (stderr + data.toString()).slice(-65536); });
       proc.once('error', err => reject(new Error(`No s'ha pogut executar ${command}: ${err.message}`)));
@@ -80,9 +95,8 @@ function createTransport({ spawn = cp.spawn, ssh = '/usr/bin/ssh', rsync = '/usr
     const cmd = `P=${quote(target)}; if [ -e "$P" ] && [ ! -d "$P" ]; then printf 'NOT_A_DIR:%s\\n' "$P" >&2; exit 2; fi; mkdir -p -- "$P" && cd -- "$P" && pwd -P`;
     return remotePath(await remote(profile, cmd, standalone ? null : batch));
   }
-  async function uploadFile(profile, localFile, destination, uploadId, onProgress) {
-    const target = remotePath(destination);
-    const args = ['-a', '--human-readable', '--progress', '--timeout=60', '--exclude=.DS_Store', '--exclude=._*', '-e', [ssh, ...sshArgs(profile)].map(quote).join(' '), '--', localFile, `${profile.user}@${profile.host}:${quote(target + '/')}`];
+  async function sync(profile, args, uploadId, onProgress) {
+    args = ['-a', '--human-readable', '--progress', '--timeout=60', '--exclude=.DS_Store', '--exclude=._*', '-e', [ssh, ...sshArgs(profile)].map(quote).join(' '), ...args];
     let buffer = '';
     await run(rsync, args, { uploadId, onData(text) {
       buffer += text.replace(/\r/g, '\n');
@@ -96,14 +110,20 @@ function createTransport({ spawn = cp.spawn, ssh = '/usr/bin/ssh', rsync = '/usr
         onProgress?.({ transferredBytes, percent: Number(m[2]), speed: m[3], eta: m[4], check: check && { index: Number(check[1]), total: Number(check[2]) } });
       }
     }});
-    return 'UPLOAD_OK';
+  }
+  const remoteSpec = (profile, value) => `${profile.user}@${profile.host}:${quote(value)}`;
+  async function uploadFile(profile, localFile, destination, uploadId, onProgress) {
+    await sync(profile, ['--', localFile, remoteSpec(profile, remotePath(destination) + '/')], uploadId, onProgress);
   }
   async function uploadFolder(profile, localDir, destination, uploadId, onProgress) {
     const target = await ensureRemoteDir(profile, remotePath(destination) + '/' + path.basename(localDir));
-    // Per-file progress is meaningless for a folder, so use the position in the file list.
-    // openrsync counts up and the older Apple rsync counts down: wait for two values to tell.
+    await uploadFile(profile, localDir.replace(/\/+$/, '') + '/', target, uploadId, folderProgress(onProgress));
+  }
+  // Per-file progress is meaningless for a folder, so use the position in the file list.
+  // openrsync counts up and the older Apple rsync counts down: wait for two values to tell.
+  function folderProgress(onProgress) {
     let last = null, up = null;
-    return uploadFile(profile, localDir.replace(/\/+$/, '') + '/', target, uploadId, ({ speed, check }) => {
+    return ({ speed, check }) => {
       let percent = null;
       if (check?.total) {
         if (last !== null && check.index !== last) up = check.index > last;
@@ -111,32 +131,71 @@ function createTransport({ spawn = cp.spawn, ssh = '/usr/bin/ssh', rsync = '/usr
         if (up !== null) percent = Math.min(99, Math.round(100 * (up ? check.index : check.total - check.index) / check.total));
       }
       onProgress?.({ speed, percent });
-    });
+    };
   }
-  // One level of a remote folder. Hidden entries are left out; files are capped.
+  // Copies a remote file or folder to localPath, which must not exist yet.
+  async function download(profile, dir, name, isFolder, localPath, id, onProgress) {
+    const source = `${remotePath(dir)}/${entryName(name)}`;
+    if (isFolder) return sync(profile, ['--', remoteSpec(profile, source + '/'), localPath.replace(/\/+$/, '') + '/'], id, folderProgress(onProgress));
+    // A link to a file is downloaded as the file itself.
+    return sync(profile, ['-L', '--', remoteSpec(profile, source), localPath], id, onProgress);
+  }
+  // One level of a remote folder, folders first. Hidden entries are left out.
+  // Links are shown as what they point to. stat differs between Linux (-c) and BSD or macOS (-f).
   async function browse(profile, value) {
     const target = remotePath(value);
-    const out = await remote(profile, `P=${quote(target)}; if [ ! -e "$P" ]; then echo MISSING; exit 0; fi; `
-      + `if [ ! -d "$P" ]; then printf 'NOT_A_DIR:%s\\n' "$P" >&2; exit 2; fi; cd -- "$P" && ls -1 . >/dev/null || exit 3; echo DIRS; `
-      + `find -L . -mindepth 1 -maxdepth 1 -type d -not -name '.*' 2>/dev/null; echo FILES; `
-      + `find -L . -mindepth 1 -maxdepth 1 -not -type d -not -name '.*' 2>/dev/null | head -n ${FILE_LIMIT + 1}; exit 0`, null);
-    if (out === 'MISSING') return { path: target, missing: true, dirs: [], files: [], truncated: false };
-    const lines = out.split('\n');
-    const split = lines.indexOf('FILES');
-    const names = list => list.filter(line => line.startsWith('./')).map(line => line.slice(2)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-    const files = names(lines.slice(split + 1));
-    return { path: target, missing: false, dirs: names(lines.slice(1, split)), files: files.slice(0, FILE_LIMIT), truncated: files.length > FILE_LIMIT };
+    const out = await remote(profile, `export LC_ALL=C; P=${quote(target)}; if [ ! -e "$P" ]; then echo MISSING; exit 0; fi; `
+      + `if [ ! -d "$P" ]; then printf 'NOT_A_DIR:%s\\n' "$P" >&2; exit 2; fi; cd -- "$P" && ls -1 . >/dev/null || exit 3; `
+      + `if stat -c %s . >/dev/null 2>&1; then o=-c; f='%f %s %Y %n'; else o=-f; f='%Xp %z %m %N'; fi; `
+      + `{ find -L . -mindepth 1 -maxdepth 1 -type d -not -name '.*' -exec stat -L $o "$f" {} +; `
+      + `find -L . -mindepth 1 -maxdepth 1 -not -type d -not -name '.*' -exec stat -L $o "$f" {} +; } 2>/dev/null | head -n ${ENTRY_LIMIT + 1}; echo END`, null);
+    if (out === 'MISSING') return { path: target, missing: true, entries: [], truncated: false };
+    const entries = [];
+    for (const line of out.split('\n')) {
+      const m = line.match(/^([0-9a-f]+) (\d+) (-?\d+) \.\/(.+)$/i);
+      if (!m) continue;
+      const dir = (parseInt(m[1], 16) & 0xf000) === 0x4000;
+      entries.push({ name: m[4], dir, size: dir ? null : Number(m[2]), mtime: Number(m[3]) * 1000 });
+    }
+    return { path: target, missing: false, entries: entries.slice(0, ENTRY_LIMIT), truncated: entries.length > ENTRY_LIMIT };
   }
+  const test = profile => remote(profile, 'exit 0', null);
   // Which of these names are already in the folder.
   async function existing(profile, value, names) {
     const target = remotePath(value);
     const found = [];
     for (let start = 0; start < names.length; start += 200) {
       const chunk = names.slice(start, start + 200);
-      const out = await remote(profile, `P=${quote(target)}; i=0; for n in ${chunk.map(quote).join(' ')}; do if [ -e "$P/$n" ]; then echo $i; fi; i=$((i+1)); done`, null);
+      const out = await remote(profile, `P=${quote(target)}; i=0; for n in ${chunk.map(quote).join(' ')}; do if [ -e "$P/$n" ] || [ -L "$P/$n" ]; then echo $i; fi; i=$((i+1)); done`, null);
       found.push(...out.split('\n').filter(Boolean).map(index => chunk[Number(index)]));
     }
     return found;
+  }
+  // Moves entries to another folder, or renames one. Never replaces anything.
+  async function relocate(profile, fromDir, toDir, pairs) {
+    const from = editablePath(fromDir), to = editablePath(toDir);
+    for (const [name, newName] of pairs) {
+      entryName(name); entryName(newName);
+      if (`${to}/`.startsWith(`${from}/${name}/`)) throw fail('INTO_ITSELF', 'Una carpeta no es pot moure dins d’ella mateixa.');
+    }
+    const taken = await existing(profile, to, pairs.map(pair => pair[1]));
+    if (taken.length) throw Object.assign(fail('EXISTS', `Ja existeix: ${taken.join(', ')}`), { names: taken });
+    for (let start = 0; start < pairs.length; start += 100) {
+      const list = pairs.slice(start, start + 100).flat().map(quote).join(' ');
+      await remote(profile, `F=${quote(from)}; T=${quote(to)}; [ -d "$T" ] || { echo "NOT_A_DIR:$T" >&2; exit 2; }; set -- ${list}; `
+        + `while [ $# -gt 1 ]; do if [ -e "$T/$2" ] || [ -L "$T/$2" ]; then printf 'EXISTS:%s\\n' "$2" >&2; exit 4; fi; mv -- "$F/$1" "$T/$2" || exit 5; shift 2; done`, null);
+    }
+  }
+  const rename = (profile, dir, name, newName) => relocate(profile, dir, dir, [[name, newName]]);
+  const move = (profile, dir, names, toDir) => relocate(profile, dir, toDir, names.map(name => [name, name]));
+  // Deletes for good. A link is removed without touching what it points to.
+  async function remove(profile, dir, names) {
+    const target = editablePath(dir);
+    names.forEach(entryName);
+    for (let start = 0; start < names.length; start += 100) {
+      const list = names.slice(start, start + 100).map(quote).join(' ');
+      await remote(profile, `D=${quote(target)}; for n in ${list}; do if [ ! -e "$D/$n" ] && [ ! -L "$D/$n" ]; then printf 'NOT_FOUND:%s\\n' "$n" >&2; exit 6; fi; rm -rf -- "$D/$n" || exit 5; done`, null);
+    }
   }
   async function runPool(items, limit, worker) {
     const token = batch;
@@ -151,6 +210,6 @@ function createTransport({ spawn = cp.spawn, ssh = '/usr/bin/ssh', rsync = '/usr
     }));
     return results;
   }
-  return { beginBatch, endBatch, cancel, runPool, uploadFile, uploadFolder, ensureRemoteDir, browse, existing };
+  return { beginBatch, endBatch, cancel, runPool, uploadFile, uploadFolder, download, ensureRemoteDir, browse, existing, test, rename, move, remove };
 }
-module.exports = { createTransport, quote, remotePath, sshArgs };
+module.exports = { createTransport, quote, remotePath, sshArgs, SYSTEM_FOLDERS };
